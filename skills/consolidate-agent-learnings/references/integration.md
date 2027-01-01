@@ -20,6 +20,12 @@ independent pre-move snapshot, plus tracked path, repository identity, worktree
 HEADs and identical reviewed candidate bytes. Do not infer equivalence from a
 path alias or an archive alone.
 
+For a retired worktree, use the version 3 `retired-git-semantic-successor`
+mapping documented in `docs/integration-target-relocation.md`. Bind the retained
+snapshot to both the historical receipt and an exact Git commit in the current
+repository. Keep the former root absent, and obtain council review of the full
+note group and successor. Leave the issue open if the Git preimage is unavailable.
+
 ## Resolve and apply
 
 1. Resolve each instruction or skill's owning source and installation mode.

@@ -2977,7 +2977,7 @@ def integration_problem(entry: dict, note_id: str, cache: dict | None = None, *,
         if note_id not in receipt["manifest"]["note_ids"]:
             return "Integration receipt does not cover this note."
         relocated = receipt.get("relocations", {}).get(note_id, {})
-        semantic_group = any(item.get("schema_version") == 2
+        semantic_group = any(item.get("schema_version") in (2, 3)
                              for item in receipt["manifest"].get("relocations", []))
         if relocated or semantic_group:
             recorded = {str(target) for raw in entry.get("prevention_targets", []) + entry.get("detection_targets", [])
@@ -2991,7 +2991,7 @@ def integration_problem(entry: dict, note_id: str, cache: dict | None = None, *,
                         Path(item["note"]["path"]).resolve() != Path(entry.get("path", "")).resolve()
                         or item["note"]["sha256"] != entry.get("archive_sha256")):
                     return "Relocation no longer matches the archived note binding."
-                if item.get("schema_version") == 2:
+                if item.get("schema_version") in (2, 3):
                     if not isinstance(state, dict):
                         return "Semantic successor needs the current note group state."
                     for impact in item["note_impacts"]:
@@ -3075,9 +3075,10 @@ def chained_relocation_matches(item: dict, receipt: dict, *, deadline: float | N
     """Match a successor to the exact relocation recorded in the current receipt."""
     from learning_coherence import proposal_hash
 
-    if type(item.get("schema_version")) is not int or item["schema_version"] != 2:
+    if type(item.get("schema_version")) is not int or item["schema_version"] not in (2, 3):
         return False
-    core = {"note_id", "source", "target", "source_root", "target_root", "source_head", "target_head",
+    core = {"note_id", "source", "target", "source_root", "target_root",
+            "source_commit" if item["schema_version"] == 3 else "source_head", "target_head",
             "common_dir", "note", "snapshot", "prior_receipt"}
     manifest, verified = receipt["manifest"], receipt["verified"]
     if (manifest.get("version") != 1 or not isinstance(receipt.get("verified_at"), str)
@@ -3120,16 +3121,57 @@ def chained_relocation_matches(item: dict, receipt: dict, *, deadline: float | N
             return False
         if review_cache is not None:
             review_cache[id(receipt)] = checked_reports
-    matches = [old for old in manifest.get("relocations", [])
-               if isinstance(old, dict) and all(old.get(key) == item.get(key) for key in core)]
+    def same_lineage(old: dict) -> bool:
+        comparable = core - {"target_head"}
+        if item["schema_version"] == 3 and old.get("schema_version") in (None, 2):
+            # The old worktree may have been dirty. The v3 verifier separately
+            # checks the pinned commit's blob against the receipt-bound snapshot.
+            return (all(isinstance(head, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head)
+                        for head in (old.get("source_head"), item.get("source_commit")))
+                    and all(old.get(key) == item.get(key) for key in comparable - {"source_commit"}))
+        return all(old.get(key) == item.get(key) for key in comparable)
+
+    matches = [old for old in manifest.get("relocations", []) if isinstance(old, dict) and same_lineage(old)]
     if len(matches) != 1:
         return False
     previous = matches[0]
-    if set(previous) == core:
+    if previous.get("target_head") != item.get("target_head"):
+        heads = previous.get("target_head"), item.get("target_head")
+        if any(not isinstance(head, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head)
+               for head in heads):
+            return False
+        root = Path(item["target_root"]).resolve()
+        git_deadline = time.monotonic() + 5 if deadline is None else min(deadline, time.monotonic() + 5)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+        command = ["git", "--no-replace-objects", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                   "-c", "core.hooksPath=/dev/null", "-C", str(root)]
+        try:
+            def git_output(*args: str) -> str:
+                remaining = git_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Relocation Git verification budget exhausted.")
+                return subprocess.run([*command, *args], check=True, capture_output=True, text=True,
+                                      timeout=remaining, env=env).stdout.strip()
+            common = Path(git_output("rev-parse", "--git-common-dir"))
+            if not common.is_absolute():
+                common = root / common
+            if (Path(git_output("rev-parse", "--show-toplevel")).resolve() != root
+                    or common.resolve() != Path(item["common_dir"]).resolve()
+                    or git_output("rev-parse", "HEAD") != heads[1]
+                    or git_output("rev-parse", "--verify", heads[0]) != heads[0]):
+                return False
+            git_output("merge-base", "--is-ancestor", *heads)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    previous_core = ((core - {"source_commit"}) | {"source_head"}
+                     if item["schema_version"] == 3 and previous.get("schema_version") in (None, 2) else core)
+    if set(previous) == previous_core:
         previous_hash = previous["snapshot"]["sha256"]
-    elif (set(previous) == core | {"schema_version", "relation", "target_sha256", "note_impacts"}
-          and type(previous["schema_version"]) is int and previous["schema_version"] == 2
-          and previous["relation"] == "semantic-successor"):
+    elif (set(previous) == previous_core | {"schema_version", "relation", "target_sha256", "note_impacts"}
+          and type(previous["schema_version"]) is int and previous["schema_version"] in (2, 3)
+          and previous["relation"] == ("retired-git-semantic-successor" if previous["schema_version"] == 3
+                                      else "semantic-successor")):
         previous_hash = previous["target_sha256"]
     else:
         return False
@@ -3151,7 +3193,7 @@ def validate_relocation_bindings(root: Path, manifest: dict, state: dict, *,
     entries = dict(zip(manifest.get("note_ids", []), integration_entries(root, state, manifest.get("note_ids", []))))
     receipt_dir = store_directory(root, root / "reports" / "integrations").resolve()
     for item in mappings:
-        if not isinstance(item, dict) or item.get("schema_version") != 2:
+        if not isinstance(item, dict) or item.get("schema_version") not in (2, 3):
             continue
         if not isinstance(item.get("source"), str) or not isinstance(item.get("note_impacts"), list):
             raise ConfigError("Semantic successor needs complete source and note evidence.")
@@ -3166,7 +3208,7 @@ def validate_relocation_bindings(root: Path, manifest: dict, state: dict, *,
             routed = {str(path) for value in paths[0] + paths[1]
                       if (path := concrete_routing_target_path(value)) is not None}
             if source in routed and not any(
-                    isinstance(other, dict) and other.get("schema_version") == 2
+                    isinstance(other, dict) and other.get("schema_version") in (2, 3)
                     and other.get("note_id") == impact["note_id"]
                     and other.get("source") == item["source"] and other.get("target") == item.get("target")
                     and other.get("prior_receipt") == item.get("prior_receipt") for other in mappings):
@@ -3175,7 +3217,7 @@ def validate_relocation_bindings(root: Path, manifest: dict, state: dict, *,
         if not isinstance(item, dict) or not isinstance(item.get("note_id"), str) or item["note_id"] not in entries:
             raise ConfigError("Relocation must identify an archived note.")
         entry = entries[item["note_id"]]
-        if item.get("schema_version") == 2:
+        if item.get("schema_version") in (2, 3):
             impacts = item.get("note_impacts")
             if not isinstance(impacts, list) or not impacts or len(impacts) > 128:
                 raise ConfigError("Semantic successor needs the complete historical note group.")

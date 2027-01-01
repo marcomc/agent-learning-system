@@ -102,7 +102,7 @@ class IntegrationTests(unittest.TestCase):
             target_items = {item["target"]: {"path": item["target"], "operation": "refine", "before": item["snapshot"]}
                             for item in self.manifest["relocations"]}
             self.manifest.setdefault("coherence", {})["targets"] = list(target_items.values())
-            if any(item.get("schema_version") == 2 for item in self.manifest["relocations"]):
+            if any(item.get("schema_version") in (2, 3) for item in self.manifest["relocations"]):
                 self.manifest["coherence"]["level"] = "council"
         try:
             artifacts = learning_integration.verify_distribution(self.manifest)
@@ -124,7 +124,7 @@ class IntegrationTests(unittest.TestCase):
                          "before": self.app.snapshot(str(self.before))}], "reviews": []}
         for item in self.manifest.get("relocations", []):
             if not any(target["path"] == item["target"] for target in assessment["targets"]):
-                semantic = item.get("schema_version") == 2
+                semantic = item.get("schema_version") in (2, 3)
                 assessment["targets"].append({"path": item["target"], "kind": "project",
                     "operation": "refine" if semantic else "already-covered",
                     "rationale": "The candidate preserves the reviewed target.",
@@ -378,6 +378,84 @@ class IntegrationTests(unittest.TestCase):
         state["processed"]["note-1"]["prevention_targets"] = [str(target)]
         self.app.save_state(self.root, state)
         self.assertEqual(self.record(), 2)
+
+    def test_retired_worktree_semantic_successor_requires_exact_git_preimage(self):
+        import learning_integration
+
+        repo = (self.directory / "repo").resolve()
+        repo.mkdir()
+        def git(root, *args):
+            return subprocess.run(["git", "-C", str(root), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git(repo, "init", "-q")
+        target = repo / "AGENTS.md"
+        target.write_text("# Instructions\n\nPreserve evidence.\n")
+        git(repo, "add", "AGENTS.md")
+        git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+        commit = git(repo, "rev-parse", "HEAD")
+        retired = (self.directory / "retired").resolve()
+        git(repo, "worktree", "add", "--detach", str(retired), commit)
+        source = retired / "AGENTS.md"
+        before = self.directory / "historical.md"
+        before.write_bytes(source.read_bytes())
+        self.note.write_text(self.app.render_frontmatter({"id": "note-1", "prevention_targets":
+                             json.dumps([str(source)]), "detection_targets": "[]"}, "# Captured learning\n"))
+        digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        state = self.app.load_state(self.root)
+        state["processed"]["note-1"].update(prevention_targets=[str(source)], detection_targets=[],
+                                             archive_sha256=digest(self.note))
+        self.app.save_state(self.root, state)
+        self.manifest["files"].append({**self.app.snapshot(str(source)), "contains": ["Preserve evidence."]})
+        self.assertEqual(self.record(), 0)
+        prior_ref = self.app.load_state(self.root)["processed"]["note-1"]["integration_receipt"]
+        prior = Path(prior_ref["path"])
+        git(repo, "worktree", "remove", str(retired))
+        target.write_text("# Instructions\n\nPreserve evidence and review successors.\n")
+        note = {"path": str(self.note), "sha256": digest(self.note)}
+        snapshot = {"path": str(before), "sha256": digest(before)}
+        mapping = {"schema_version": 3, "relation": "retired-git-semantic-successor",
+                   "note_id": "note-1", "source": str(source), "target": str(target),
+                   "source_root": str(retired), "target_root": str(repo), "source_commit": commit,
+                   "target_head": commit, "common_dir": str(repo / ".git"), "note": note,
+                   "snapshot": snapshot, "prior_receipt": {"path": str(prior), "sha256": digest(prior)},
+                   "target_sha256": digest(target), "note_impacts": [{"note_id": "note-1", "note": note,
+                       "disposition": "preserved", "reason": "The successor retains the obligation.",
+                       "prevention_targets": [str(source)], "detection_targets": []}]}
+        proposal = {"note_ids": ["note-1"], "relocations": [mapping], "coherence": {"level": "council",
+                    "targets": [{"path": str(target), "operation": "refine", "before": snapshot}]}}
+        covered = {str(target): digest(target)}
+        result = learning_integration.verify_relocations(proposal, covered)
+        self.assertEqual(result["note-1"][str(source)], str(target))
+        self.manifest["files"][-1] = {**self.app.snapshot(str(target)), "contains": ["Preserve evidence"]}
+        self.manifest["relocations"] = [mapping]
+        self.assertEqual(self.record(), 0)
+        self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 0)
+        for field, value in (("source_commit", "0" * 40), ("source_root", str(repo)),
+                             ("target_head", "0" * 40), ("relation", "semantic-successor")):
+            altered = copy.deepcopy(proposal)
+            altered["relocations"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                learning_integration.verify_relocations(altered, covered)
+        alias = self.directory / "snapshot-link.md"
+        other = self.directory / "other-snapshot.md"
+        other.write_bytes(before.read_bytes())
+        alias.symlink_to(before)
+        linked = copy.deepcopy(proposal)
+        linked["relocations"][0]["snapshot"]["path"] = str(alias)
+        linked["coherence"]["targets"][0]["before"]["path"] = str(alias)
+        original_open = Path.open
+        def retarget_on_receipt(path, *args, **kwargs):
+            if path.resolve() == prior.resolve():
+                alias.unlink()
+                alias.symlink_to(other)
+            return original_open(path, *args, **kwargs)
+        with patch.object(Path, "open", retarget_on_receipt):
+            with self.assertRaisesRegex(ValueError, "evidence path changed"):
+                learning_integration.verify_relocations(linked, covered)
+        before.write_text("different historical bytes")
+        with self.assertRaises(ValueError):
+            learning_integration.verify_relocations(proposal, covered)
 
     def test_worktree_relocation_requires_historical_receipt_and_same_repository(self):
         import learning_integration
@@ -773,6 +851,29 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.record(), 0)
         self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 0)
 
+        retired_mapping = copy.deepcopy(mapping)
+        retired_mapping.update(schema_version=3, relation="retired-git-semantic-successor",
+                               source_commit=retired_mapping.pop("source_head"))
+        self.assertTrue(self.app.chained_relocation_matches(retired_mapping, captured))
+        self.assertTrue(self.app.chained_relocation_matches(retired_mapping, council_receipt))
+        git(old, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-qm", "same historical blob")
+        retired_mapping["source_commit"] = git(old, "rev-parse", "HEAD")
+        self.assertTrue(self.app.chained_relocation_matches(retired_mapping, council_receipt))
+        git(release, "add", "AGENTS.md")
+        git(release, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "reviewed successor")
+        retired_mapping["target_head"] = git(release, "rev-parse", "HEAD")
+        self.assertTrue(self.app.chained_relocation_matches(retired_mapping, council_receipt))
+        invalid = copy.deepcopy(retired_mapping)
+        invalid["target_head"] = "0" * 40
+        self.assertFalse(self.app.chained_relocation_matches(invalid, council_receipt))
+        invalid = copy.deepcopy(retired_mapping)
+        invalid["source_commit"] = "invalid"
+        self.assertFalse(self.app.chained_relocation_matches(invalid, council_receipt))
+
+
+
     def test_home_relative_targets_require_coverage_and_revalidate_drift(self):
         target = self.directory / "AGENTS.md"
         target.write_text("# Instructions\n\nPreserve evidence.\n")
@@ -789,6 +890,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.record(), 0)
             target.write_text("# Instructions\n\nChanged guidance.\n")
             self.assertEqual(self.command("integration-audit", "--all-history", "--require-verified")[0], 1)
+
 
     def test_semantic_successor_requires_council_and_tracks_the_entire_note_group(self):
         old = self.directory / "successor-main"

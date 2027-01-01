@@ -42,6 +42,8 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
     checked_roots: set[tuple[Path, str, Path, str]] = set()
     checked_files: set[tuple[Path, str]] = set()
     checked_paths: set[tuple[Path, Path]] = set()
+    checked_resolutions: set[tuple[Path, Path]] = set()
+    retired_preimages: set[tuple[Path, Path, str, str, str]] = set()
     impacts_by_receipt: dict[tuple[str, str], list] = {}
     note_parser = None
     reviewed_targets = {str(Path(target["path"]).expanduser().resolve())
@@ -74,7 +76,7 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                 raise ValueError("Relocation verification budget exhausted.")
             env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
             env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
-            output = subprocess.run(["git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+            output = subprocess.run(["git", "--no-replace-objects", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
                                      "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
                                     check=True, capture_output=True, text=True, timeout=remaining, env=env).stdout.strip()
             git_cache[key] = output
@@ -85,34 +87,45 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
     for item in mappings:
         if deadline is not None and time.monotonic() >= deadline:
             raise ValueError("Relocation verification budget exhausted.")
-        required = {"note_id", "source", "target", "source_root", "target_root", "source_head",
-                    "target_head", "common_dir", "note", "snapshot", "prior_receipt"}
-        semantic = isinstance(item, dict) and type(item.get("schema_version")) is int and item["schema_version"] == 2
+        version = item.get("schema_version") if isinstance(item, dict) else None
+        retired = type(version) is int and version == 3
+        semantic = type(version) is int and version in (2, 3)
+        required = {"note_id", "source", "target", "source_root", "target_root",
+                    "source_commit" if retired else "source_head", "target_head", "common_dir",
+                    "note", "snapshot", "prior_receipt"}
         if semantic:
             required |= {"schema_version", "relation", "target_sha256", "note_impacts"}
         if (not isinstance(item, dict) or set(item) != required or not isinstance(item["note_id"], str)
                 or item["note_id"] not in manifest.get("note_ids", [])):
             raise ValueError("Relocation needs an explicit note and complete evidence.")
-        if semantic and (item["relation"] != "semantic-successor"
+        if semantic and (item["relation"] != ("retired-git-semantic-successor" if retired else "semantic-successor")
                          or manifest.get("coherence", {}).get("level") != "council"):
             raise ValueError("A semantic successor requires an explicit council proposal.")
         if any(not isinstance(item[k], str) or not Path(item[k]).is_absolute()
                for k in ("source", "target", "source_root", "target_root", "common_dir")):
             raise ValueError("Relocation paths must be absolute.")
         if any(not isinstance(item[k], str) or len(item[k]) not in (40, 64)
-               or any(ch not in "0123456789abcdef" for ch in item[k]) for k in ("source_head", "target_head")):
+               or any(ch not in "0123456789abcdef" for ch in item[k])
+               for k in (("source_commit" if retired else "source_head"), "target_head")):
             raise ValueError("Relocation needs exact Git HEAD identities.")
         source_root, target_root = Path(item["source_root"]).resolve(), Path(item["target_root"]).resolve()
         source, target = Path(item["source"]).resolve(), Path(item["target"]).resolve()
         if (source_root == target_root or not source.is_relative_to(source_root)
                 or not target.is_relative_to(target_root)
                 or source.relative_to(source_root) != target.relative_to(target_root)
-                or Path(item["source"]).is_symlink() or not source.is_file()
+                or Path(item["source"]).is_symlink() or (not retired and not source.is_file())
+                or (retired and (source_root.exists() or source_root.is_symlink()
+                                 or str(source) != item["source"] or str(source_root) != item["source_root"]))
                 or Path(item["target"]).is_symlink() or not target.is_file()):
             raise ValueError("Relocation requires matching tracked paths in distinct worktrees.")
-        checked_paths.update(((Path(item["source"]), source), (Path(item["target"]), target)))
+        checked_paths.add((Path(item["target"]), target))
+        if not retired:
+            checked_paths.add((Path(item["source"]), source))
         common = Path(item["common_dir"]).resolve()
-        for root, expected_head in ((source_root, item["source_head"]), (target_root, item["target_head"])):
+        roots_to_check = [(target_root, item["target_head"])]
+        if not retired:
+            roots_to_check.append((source_root, item["source_head"]))
+        for root, expected_head in roots_to_check:
             actual_common = Path(git(root, "rev-parse", "--git-common-dir"))
             if not actual_common.is_absolute():
                 actual_common = root / actual_common
@@ -121,10 +134,24 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                 raise ValueError("Relocation worktree identity changed.")
             git(root, "ls-files", "--error-unmatch", "--", str(source.relative_to(source_root)))
             checked_roots.add((root, expected_head, common, str(source.relative_to(source_root))))
-        registered = git(source_root, "worktree", "list", "--porcelain", "-z").split("\0")
+        registered = git(target_root, "worktree", "list", "--porcelain", "-z").split("\0")
         roots = {str(Path(x[9:]).resolve()) for x in registered if x.startswith("worktree ")}
-        if str(source_root) not in roots or str(target_root) not in roots:
+        if (str(target_root) not in roots or (not retired and str(source_root) not in roots)
+                or (retired and str(source_root) in roots)):
             raise ValueError("Relocation worktrees are not registered together.")
+        if retired:
+            relative = str(source.relative_to(source_root))
+            commit = item["source_commit"]
+            if (git(target_root, "cat-file", "-t", commit) != "commit"
+                    or git(target_root, "rev-parse", "--verify", commit) != commit):
+                raise ValueError("Retired target needs an exact Git commit.")
+            tree_entry = git(target_root, "ls-tree", commit, "--", relative)
+            metadata, separator, tree_path = tree_entry.partition("\t")
+            parts = metadata.split()
+            if (not separator or tree_path != relative or len(parts) != 3 or parts[:2] not in (
+                    ["100644", "blob"], ["100755", "blob"]) or git(target_root, "cat-file", "-t", parts[2]) != "blob"):
+                raise ValueError("Retired target needs a regular tracked Git blob.")
+            retired_preimages.add((source_root, target_root, commit, relative, parts[2]))
         evidence_bytes = []
         for field in ("snapshot", "prior_receipt", "note"):
             ref = item[field]
@@ -134,8 +161,9 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                     or any(ch not in "0123456789abcdef" for ch in ref["sha256"])):
                 raise ValueError("Relocation evidence needs absolute file and hash references.")
             path = Path(ref["path"]).resolve()
+            checked_resolutions.add((Path(ref["path"]), path))
             if (path.is_relative_to(target_root) or path == source or not path.is_file()
-                    or os.path.samefile(path, target) or os.path.samefile(path, source)):
+                    or os.path.samefile(path, target) or (not retired and os.path.samefile(path, source))):
                 raise ValueError("Relocation evidence is missing, changed or circular.")
             key = (path, ref["sha256"])
             if key not in evidence_cache:
@@ -172,6 +200,16 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                 or proposal_hash(prior["manifest"], old_artifacts) != old_proposal
                 or previous_hash != item["snapshot"]["sha256"] or str(target) not in reviewed_targets):
             raise ValueError("Relocation historical and candidate evidence differ.")
+        if retired:
+            # The prior receipt binds SHA-256 to the historical path. The Git
+            # object independently binds the retained snapshot to a commit.
+            snapshot = evidence_bytes[0]
+            object_bytes = b"blob " + str(len(snapshot)).encode("ascii") + b"\0" + snapshot
+            oid = parts[2]
+            object_hash = (hashlib.sha1(object_bytes).hexdigest() if len(oid) == 40
+                           else hashlib.sha256(object_bytes).hexdigest())
+            if object_hash != oid:
+                raise ValueError("Retired target snapshot differs from the Git preimage.")
         successor_hash = item["target_sha256"] if semantic else previous_hash
         if (not isinstance(successor_hash, str) or len(successor_hash) != 64
                 or any(ch not in "0123456789abcdef" for ch in successor_hash)
@@ -215,6 +253,7 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                         or any(ch not in "0123456789abcdef" for ch in note_ref["sha256"])):
                     raise ValueError("Semantic successor needs current archived note evidence.")
                 note_path = Path(note_ref["path"]).resolve()
+                checked_resolutions.add((Path(note_ref["path"]), note_path))
                 key = (note_path, note_ref["sha256"])
                 if key not in evidence_cache and note_path.is_file():
                     raw = read_evidence(note_path)
@@ -246,7 +285,7 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                 routed = {str(path) for value in impact["prevention_targets"] + impact["detection_targets"]
                           if (path := concrete_routing_target_path(value)) is not None}
                 if str(source) in routed and not any(
-                        isinstance(other, dict) and other.get("schema_version") == 2
+                        isinstance(other, dict) and other.get("schema_version") in (2, 3)
                         and other.get("note_id") == impact["note_id"]
                         and other.get("source") == item["source"] and other.get("target") == item["target"]
                         and other.get("prior_receipt") == item["prior_receipt"] for other in mappings):
@@ -257,6 +296,12 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
             raise ValueError("Relocation mapping is ambiguous.")
         note[str(source)] = str(target)
     git_cache.clear()
+    for source_root, target_root, commit, relative, oid in retired_preimages:
+        registered = git(target_root, "worktree", "list", "--porcelain", "-z").split("\0")
+        if (source_root.exists() or source_root.is_symlink()
+                or str(source_root) in {str(Path(x[9:]).resolve()) for x in registered if x.startswith("worktree ")}
+                or git(target_root, "ls-tree", commit, "--", relative).partition("\t")[0].split()[-1:] != [oid]):
+            raise ValueError("Retired target Git evidence changed during verification.")
     for root, expected_head, common, relative in checked_roots:
         actual_common = Path(git(root, "rev-parse", "--git-common-dir"))
         if not actual_common.is_absolute():
@@ -271,6 +316,8 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
     if any(path.is_symlink() or not path.is_file() or path.resolve() != expected
            for path, expected in checked_paths):
         raise ValueError("Relocation path changed during verification.")
+    if any(path.resolve() != expected for path, expected in checked_resolutions):
+        raise ValueError("Relocation evidence path changed during verification.")
     if any(not path.is_file() or hashlib.sha256(read_evidence(path)).hexdigest() != expected
            for path, expected in checked_files):
         raise ValueError("Relocation evidence changed during verification.")

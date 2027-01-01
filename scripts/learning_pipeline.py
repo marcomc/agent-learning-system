@@ -3571,10 +3571,22 @@ class Pipeline:
             if delivered:
                 for item in pending["items"]:
                     previous = state["sent"].get(item["id"], {})
-                    if (not in_outbox and previous.get("at")
-                            and datetime.fromisoformat(previous["at"]) > datetime.fromisoformat(pending["created_at"])):
-                        continue  # An older held digest must not replace newer delivery evidence.
+                    previous_reservation = previous.get("reserved_at")
+                    if not previous_reservation and previous:
+                        # Older versions recorded held deliveries in the reconciliation ledger.
+                        for record in reversed(state.get("notification_reconciliations", [])):
+                            if (record.get("delivered") and record.get("receipt") == previous.get("receipt")
+                                    and any(entry.get("id") == item["id"]
+                                            and entry.get("signature") == previous.get("signature")
+                                            for entry in record.get("items", []))):
+                                previous_reservation = record.get("created_at")
+                                break
+                        previous_reservation = previous_reservation or previous.get("at")
+                    if (previous_reservation and datetime.fromisoformat(previous_reservation)
+                            > datetime.fromisoformat(pending["created_at"])):
+                        continue  # A later reservation owns the current delivery evidence.
                     state["sent"][item["id"]] = {"signature": item["signature"],
+                                                 "reserved_at": pending["created_at"],
                                                  "at": datetime.now().astimezone().isoformat(), "receipt": clean(receipt)}
             if in_outbox:
                 state["outbox"] = None

@@ -4955,6 +4955,32 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(state["sent"]["inbox-backlog"]["signature"], new["items"][0]["signature"])
         self.assertIsNone(self.pipeline.digest(state, [], now, inbox=new_inbox))
 
+    def test_quarantined_aggregate_receipts_follow_reservation_order(self):
+        now = datetime.now().astimezone()
+        for order in ((0, 1), (1, 0)):
+            with self.subTest(order=order):
+                digests = []
+                for index in range(2):
+                    inbox = [{"id": f"note-{index}", "created_at": (now - timedelta(days=4)).isoformat()}]
+                    digest = self.pipeline.digest(self.pipeline.status(), [], now, inbox=inbox)
+                    self.pipeline.reserve(digest)
+                    state = self.pipeline.status()
+                    state["outbox"]["created_at"] = (now - timedelta(days=3-index)).isoformat()
+                    self.pipeline.save(state)
+                    self.pipeline.quarantine_notification(digest["digest_id"])
+                    digests.append(digest)
+                for index in order:
+                    self.pipeline.acknowledge(digests[index]["digest_id"], "Delivery confirmed")
+                    # Simulate a delivery acknowledged by the previous runtime.
+                    if index == order[0]:
+                        legacy = self.pipeline.status()
+                        legacy["sent"]["inbox-backlog"].pop("reserved_at")
+                        self.pipeline.save(legacy)
+                state = self.pipeline.status()
+                self.assertEqual(state["sent"]["inbox-backlog"]["signature"], digests[1]["items"][0]["signature"])
+                self.assertIsNone(self.pipeline.digest(state, [], now, inbox=inbox))
+                self.pipeline.save({**state, "sent": {}, "uncertain_notifications": {}, "notification_reconciliations": []})
+
     def test_mime_alternatives_and_header_injection_rejection(self):
         with patch.object(self.app.shutil, "which", return_value="msmtp"), patch.object(self.app.subprocess, "run") as run:
             self.app.send_msmtp("reviewer@example.invalid", "A decision", "Plain options", "<p>HTML options</p>")

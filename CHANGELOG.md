@@ -6,6 +6,26 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.1.0] - 2027-01-01
+
+### Added
+
+- Support reviewed replacement of unresolved historical routing targets while
+  retaining their original values in the archive and index.
+- Quarantine unconfirmed notification reservations after 24 hours, retaining
+  their evidence while allowing independent notes to be reported. Preserve
+  notification coverage when aggregate items change or receipts arrive out of order.
+
+### Fixed
+
+- Stop installation if configuration value quoting fails.
+- Accept a sentence period after a native Goal fingerprint without accepting
+  identifier suffixes, and report blocked Goals with their recovery action.
+- Resolve relative routing targets against the configured base.
+- Clarify pending review and residual handling alongside inbox processing,
+  including preservation of verified integration evidence when shared
+  instruction targets change.
+
 ## [2.0.3] - 2026-11-26
 
 ### Fixed

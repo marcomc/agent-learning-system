@@ -3070,11 +3070,25 @@ def require_run_integrations(root: Path, run: dict) -> None:
         raise ConfigError("Integration is incomplete: " + "; ".join(failures))
 
 
+def verified_artifact_hashes(verified: dict) -> dict[str, str]:
+    """Flatten historical file, generated and skill coverage without hiding conflicts."""
+    result = {}
+    def add(path: str, digest: str) -> None:
+        if path in result and result[path] != digest:
+            raise ValueError("Historical receipt contains conflicting artifact hashes.")
+        result[path] = digest
+    for collection in (verified["files"], verified["generated"]):
+        for path, digest in collection.items():
+            add(path, digest)
+    for root, payload in verified["skills"].items():
+        for name, digest in payload.items():
+            add(str(Path(root) / name), digest)
+    return result
+
+
 def chained_relocation_matches(item: dict, receipt: dict, *, deadline: float | None = None,
                                review_cache: dict[int, list[tuple[str, str, str]]] | None = None) -> bool:
     """Match a successor to the exact relocation recorded in the current receipt."""
-    from learning_coherence import proposal_hash
-
     if type(item.get("schema_version")) is not int or item["schema_version"] not in (2, 3):
         return False
     core = {"note_id", "source", "target", "source_root", "target_root",
@@ -3085,42 +3099,14 @@ def chained_relocation_matches(item: dict, receipt: dict, *, deadline: float | N
             or item["note_id"] not in manifest["note_ids"]):
         return False
     if review_cache is None or id(receipt) not in review_cache:
-        artifacts = {key: verified[key] for key in ("files", "skills", "generated")}
-        if "relocations" in verified:
-            artifacts["relocations"] = verified["relocations"]
-        proposal = verified["coherence"]["proposal_sha256"]
-        coherence = manifest["coherence"]
-        reviews = coherence["reviews"]
-        if (not isinstance(reviews, list) or not reviews
-                or any(not isinstance(review, dict) or review.get("verdict") != "pass"
-                       or review.get("proposal_sha256") != proposal for review in reviews)
-                or proposal_hash(manifest, artifacts) != proposal):
-            return False
-        level = coherence.get("level")
-        expected_roles = {"policy", "ergonomics"} if level == "council" else {"reviewer"}
-        if (level not in {"local", "peer", "council"} or len(reviews) != len(expected_roles)
-                or not isinstance(coherence.get("editor"), str) or not coherence["editor"].strip()
-                or coherence["editor"] != coherence["editor"].strip()):
-            return False
-        roles, reviewers, checked_reports = set(), set(), []
-        for review in reviews:
-            role, reviewer, ref = review.get("role"), review.get("reviewer"), review.get("evidence")
-            if (role not in expected_roles or role in roles or not isinstance(reviewer, str) or not reviewer.strip()
-                    or reviewer != reviewer.strip()
-                    or (level != "local" and (reviewer == coherence.get("editor") or reviewer in reviewers))
-                    or not isinstance(ref, dict) or not isinstance(ref.get("path"), str)
-                    or not Path(ref["path"]).is_absolute() or not isinstance(ref.get("sha256"), str)):
-                return False
-            evidence = read_before_deadline(Path(ref["path"]), deadline, max_bytes=16 * 1024 * 1024)
-            if hashlib.sha256(evidence).hexdigest() != ref["sha256"] or proposal.encode() not in evidence:
-                return False
-            checked_reports.append((ref["path"], ref["sha256"], proposal))
-            roles.add(role)
-            reviewers.add(reviewer)
-        if roles != expected_roles:
+        from learning_coherence import historical_review_evidence
+        try:
+            reports = historical_review_evidence(receipt, lambda path: read_before_deadline(
+                path, deadline, max_bytes=16 * 1024 * 1024))
+        except (ValueError, KeyError, TypeError):
             return False
         if review_cache is not None:
-            review_cache[id(receipt)] = checked_reports
+            review_cache[id(receipt)] = reports
     def same_lineage(old: dict) -> bool:
         comparable = core - {"target_head"}
         if item["schema_version"] == 3 and old.get("schema_version") in (None, 2):
@@ -3226,8 +3212,42 @@ def validate_relocation_bindings(root: Path, manifest: dict, state: dict, *,
                         or not isinstance(impact.get("note"), dict)):
                     raise ConfigError("Semantic successor note evidence is invalid.")
                 group_entry = state.get("processed", {}).get(impact.get("note_id"), {})
+                historical_ref = impact.get("receipt")
+                if historical_ref is not None and (item.get("schema_version") != 3
+                        or not isinstance(historical_ref, dict) or not isinstance(historical_ref.get("path"), str)
+                        or Path(historical_ref["path"]).resolve().parent != receipt_dir):
+                    raise ConfigError("Split successor needs a receipt from the learning store.")
+                if historical_ref is not None:
+                    try:
+                        key = (historical_ref["path"], historical_ref["sha256"])
+                        if key not in receipt_cache:
+                            raw = read_before_deadline(Path(key[0]), deadline, max_bytes=16 * 1024 * 1024)
+                            if hashlib.sha256(raw).hexdigest() != key[1]:
+                                raise ValueError("Historical receipt changed.")
+                            receipt_cache[key] = json.loads(raw)
+                        historical = receipt_cache[key]
+                        note_id = impact["note_id"]
+                        if note_id not in historical["manifest"]["note_ids"]:
+                            raise ValueError("Historical receipt does not cover this note.")
+                        verified = historical["verified"]
+                        covered = verified_artifact_hashes(verified)
+                        relocated = verified.get("relocations", {}).get(note_id, {})
+                        routes = {str(path) for raw in impact["prevention_targets"] + impact["detection_targets"]
+                                  if (path := concrete_routing_target_path(raw)) is not None}
+                        if any(path not in covered and relocated.get(path) not in covered for path in routes):
+                            raise ValueError("Historical receipt does not cover the recorded routing.")
+                        source = str(Path(item["source"]).resolve())
+                        if source in routes and covered.get(source) != item["snapshot"]["sha256"]:
+                            candidates = [m for m in mappings if m.get("note_id") == note_id
+                                          and m.get("source") == item["source"] and m.get("target") == item["target"]]
+                            if len(candidates) != 1 or not chained_relocation_matches(candidates[0], historical, deadline=deadline,
+                                                              review_cache=chain_review_cache):
+                                raise ValueError("Historical receipt does not prove the source lineage.")
+                    except (KeyError, TypeError, OSError, ValueError) as exc:
+                        raise ConfigError("Split successor receipt does not prove the note's source lineage.") from exc
                 if (group_entry.get("status") != "processed" or group_entry.get("integration_status") != "verified"
-                        or group_entry.get("integration_receipt") not in (item.get("prior_receipt"), entry.get("integration_receipt"))
+                        or group_entry.get("integration_receipt") not in (
+                            historical_ref or item.get("prior_receipt"), entry.get("integration_receipt"))
                         or not isinstance(group_entry.get("path"), str)
                         or not isinstance(impact["note"].get("path"), str)
                         or Path(group_entry["path"]).resolve() != Path(impact["note"]["path"]).resolve()
@@ -3252,6 +3272,12 @@ def validate_relocation_bindings(root: Path, manifest: dict, state: dict, *,
                 or Path(current["path"]).expanduser().resolve().parent != receipt_dir):
             raise ConfigError("Relocation needs the note's recorded integration receipt.")
         if current == prior:
+            continue
+        if item.get("schema_version") == 3 and any(
+                isinstance(impact, dict) and impact.get("note_id") == item["note_id"]
+                and impact.get("receipt") == current for impact in item.get("note_impacts", [])):
+            # The manifest verifier checks this historical receipt and its review
+            # evidence; the binding above restricts it to the note's stored receipt.
             continue
         try:
             key = (current["path"], current["sha256"])

@@ -65,3 +65,11 @@ The snapshot must match the regular Git blob at `source_commit`. The normal
 version 2 council review, complete note impacts, routing bindings and current
 target hash checks still apply. Missing Git objects, changed snapshots, a
 reappearing source root or incomplete review evidence leave the issue open.
+
+If the historical note group has since split across verified receipts, include
+`receipt` in every version 3 `note_impacts` entry. Each value is the exact
+`path` and `sha256` of that note's currently recorded receipt. The receipts
+must be in the learning store, cover only notes from the original group, and
+retain valid proposal and review evidence. The new council proposal still
+accounts for the entire original group. Recording binds all notes to one new
+receipt under the state lock. Changed state or evidence requires a fresh review.

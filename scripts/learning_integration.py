@@ -9,7 +9,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from learning_coherence import proposal_hash, verify_coherence
+from learning_coherence import historical_review_evidence, proposal_hash, verify_coherence
 
 
 def concrete_routing_target_path(value: str, *, base: Path | None = None) -> Path | None:
@@ -45,6 +45,7 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
     checked_resolutions: set[tuple[Path, Path]] = set()
     retired_preimages: set[tuple[Path, Path, str, str, str]] = set()
     impacts_by_receipt: dict[tuple[str, str], list] = {}
+    historical_groups: dict[tuple[Path, str], set[str]] = {}
     note_parser = None
     reviewed_targets = {str(Path(target["path"]).expanduser().resolve())
                         for target in manifest.get("coherence", {}).get("targets", [])
@@ -83,6 +84,11 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
             return output
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("Relocation Git evidence is unavailable.") from exc
+
+    def read_review(path: Path) -> bytes:
+        resolved = path.resolve()
+        checked_resolutions.add((path, resolved))
+        return read_evidence(resolved)
 
     for item in mappings:
         if deadline is not None and time.monotonic() >= deadline:
@@ -236,6 +242,11 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                 raise ValueError("Semantic successor mappings disagree on note impacts.")
             impacts_by_receipt[receipt_key] = impacts
             impact_ids = set()
+            split_receipts = retired and any(isinstance(impact, dict) and "receipt" in impact for impact in impacts)
+            if split_receipts:
+                required_impact.add("receipt")
+                for path, digest, _ in historical_review_evidence(prior, read_review):
+                    checked_files.add((Path(path).resolve(), digest))
             for impact in impacts:
                 if (not isinstance(impact, dict) or set(impact) != required_impact
                         or not isinstance(impact["note_id"], str) or impact["note_id"] in impact_ids
@@ -246,6 +257,32 @@ def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
                         or any(not isinstance(path, str) for path in
                                impact["prevention_targets"] + impact["detection_targets"])):
                     raise ValueError("Semantic successor needs a resolved disposition for every note.")
+                if split_receipts:
+                    ref = impact["receipt"]
+                    if (not isinstance(ref, dict) or set(ref) != {"path", "sha256"}
+                            or not isinstance(ref["path"], str) or not Path(ref["path"]).is_absolute()
+                            or not isinstance(ref["sha256"], str) or len(ref["sha256"]) != 64
+                            or any(ch not in "0123456789abcdef" for ch in ref["sha256"])):
+                        raise ValueError("Split successor needs a bound historical receipt for every note.")
+                    receipt_path = Path(ref["path"]).resolve()
+                    checked_resolutions.add((Path(ref["path"]), receipt_path))
+                    key = (receipt_path, ref["sha256"])
+                    if key not in historical_groups:
+                        raw = read_evidence(receipt_path)
+                        if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+                            raise ValueError("Split successor historical receipt changed.")
+                        historical = json.loads(raw)
+                        note_ids = historical["manifest"]["note_ids"]
+                        if (not isinstance(note_ids, list) or not note_ids
+                                or any(not isinstance(n, str) for n in note_ids)
+                                or len(set(note_ids)) != len(note_ids) or not set(note_ids).issubset(prior_notes)):
+                            raise ValueError("Split successor receipt must cover part of the original group.")
+                        for path, digest, _ in historical_review_evidence(historical, read_review):
+                            checked_files.add((Path(path).resolve(), digest))
+                        historical_groups[key] = set(note_ids)
+                        checked_files.add(key)
+                    if impact["note_id"] not in historical_groups[key]:
+                        raise ValueError("Split successor receipt does not cover this note.")
                 note_ref = impact["note"]
                 if (not isinstance(note_ref, dict) or set(note_ref) != {"path", "sha256"}
                         or not isinstance(note_ref["path"], str) or not Path(note_ref["path"]).is_absolute()

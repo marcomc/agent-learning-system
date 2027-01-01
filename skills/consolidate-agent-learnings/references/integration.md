@@ -25,6 +25,8 @@ mapping documented in `docs/integration-target-relocation.md`. Bind the retained
 snapshot to both the historical receipt and an exact Git commit in the current
 repository. Keep the former root absent, and obtain council review of the full
 note group and successor. Leave the issue open if the Git preimage is unavailable.
+If the original group now spans receipts, bind each impact to its current
+receipt and verify the historical reviews. Record the full group together.
 
 ## Resolve and apply
 

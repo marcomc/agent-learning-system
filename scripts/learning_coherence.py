@@ -31,6 +31,48 @@ def proposal_hash(manifest: dict, verified: dict) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def historical_review_evidence(receipt: dict, read_bytes) -> list[tuple[str, str, str]]:
+    """Verify the recorded proposal and independent review reports without asserting current files."""
+    manifest, verified = receipt["manifest"], receipt["verified"]
+    if manifest.get("version") != 1 or not isinstance(receipt.get("verified_at"), str):
+        raise ValueError("Historical receipt identity is invalid.")
+    artifacts = {key: verified[key] for key in ("files", "skills", "generated")}
+    if "relocations" in verified:
+        artifacts["relocations"] = verified["relocations"]
+    proposal = verified["coherence"]["proposal_sha256"]
+    coherence = manifest["coherence"]
+    reviews = coherence["reviews"]
+    if (not isinstance(reviews, list) or not reviews
+            or any(not isinstance(review, dict) or review.get("verdict") != "pass"
+                   or review.get("proposal_sha256") != proposal for review in reviews)
+            or proposal_hash(manifest, artifacts) != proposal):
+        raise ValueError("Historical receipt proposal differs.")
+    level = coherence.get("level")
+    expected_roles = {"policy", "ergonomics"} if level == "council" else {"reviewer"}
+    if (level not in {"local", "peer", "council"} or len(reviews) != len(expected_roles)
+            or not isinstance(coherence.get("editor"), str) or not coherence["editor"].strip()
+            or coherence["editor"] != coherence["editor"].strip()):
+        raise ValueError("Historical receipt review identity is invalid.")
+    roles, reviewers, reports = set(), set(), []
+    for review in reviews:
+        role, reviewer, ref = review.get("role"), review.get("reviewer"), review.get("evidence")
+        if (role not in expected_roles or role in roles or not isinstance(reviewer, str) or not reviewer.strip()
+                or reviewer != reviewer.strip()
+                or (level != "local" and (reviewer == coherence.get("editor") or reviewer in reviewers))
+                or not isinstance(ref, dict) or not isinstance(ref.get("path"), str)
+                or not Path(ref["path"]).is_absolute() or not isinstance(ref.get("sha256"), str)):
+            raise ValueError("Historical receipt reviewer evidence is invalid.")
+        evidence = read_bytes(Path(ref["path"]))
+        if hashlib.sha256(evidence).hexdigest() != ref["sha256"] or proposal.encode() not in evidence:
+            raise ValueError("Historical receipt review evidence changed.")
+        reports.append((ref["path"], ref["sha256"], proposal))
+        roles.add(role)
+        reviewers.add(reviewer)
+    if roles != expected_roles:
+        raise ValueError("Historical receipt review roles are incomplete.")
+    return reports
+
+
 def verify_coherence(manifest: dict, verified: dict, *, require_reviews: bool = True) -> dict:
     """Require review evidence, not a claim that hashes establish semantic truth."""
     review = manifest.get("coherence")

@@ -51,6 +51,19 @@ class IntegrationTests(unittest.TestCase):
         self.policy.write_text("# Policy\n\nPreserve confirmed requirements.\n")
         self.auto_review = True
 
+    def test_historical_artifact_hashes_include_skill_and_generated_files(self):
+        root = str(self.directory / "skill")
+        generated = str(self.directory / "generated.md")
+        skill_file = str(Path(root) / "SKILL.md")
+        verified = {"files": {"/fixture/direct.md": "a" * 64}, "generated": {generated: "b" * 64},
+                    "skills": {root: {"SKILL.md": "c" * 64}}}
+        hashes = self.app.verified_artifact_hashes(verified)
+        self.assertEqual(hashes[generated], "b" * 64)
+        self.assertEqual(hashes[skill_file], "c" * 64)
+        verified["files"][skill_file] = "d" * 64
+        with self.assertRaisesRegex(ValueError, "conflicting artifact hashes"):
+            self.app.verified_artifact_hashes(verified)
+
     def test_unavailable_receipt_is_pending_and_does_not_block_audit(self):
         entry = {"integration_status": "verified", "integration_receipt": {"path": "/offline/receipt.json", "sha256": "x"}}
         cache = {}
@@ -401,15 +414,39 @@ class IntegrationTests(unittest.TestCase):
         before.write_bytes(source.read_bytes())
         self.note.write_text(self.app.render_frontmatter({"id": "note-1", "prevention_targets":
                              json.dumps([str(source)]), "detection_targets": "[]"}, "# Captured learning\n"))
+        second = self.root / "processed" / "second.md"
+        second.write_text(self.app.render_frontmatter({"id": "note-2", "prevention_targets":
+                          json.dumps([str(source)]), "detection_targets": "[]"}, "# Second learning\n"))
         digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
         state = self.app.load_state(self.root)
         state["processed"]["note-1"].update(prevention_targets=[str(source)], detection_targets=[],
                                              archive_sha256=digest(self.note))
+        state["processed"]["note-2"] = {"path": str(second), "status": "processed",
+            "template_upstream_status": "not-applicable", "prevention_targets": [str(source)],
+            "detection_targets": [], "archive_sha256": digest(second)}
         self.app.save_state(self.root, state)
+        self.manifest["note_ids"] = ["note-1", "note-2"]
         self.manifest["files"].append({**self.app.snapshot(str(source)), "contains": ["Preserve evidence."]})
         self.assertEqual(self.record(), 0)
         prior_ref = self.app.load_state(self.root)["processed"]["note-1"]["integration_receipt"]
         prior = Path(prior_ref["path"])
+        self.manifest["note_ids"] = ["note-2"]
+        unrelated = self.directory / "unrelated.md"
+        unrelated.write_text("# Unrelated\n\nPreserve another rule.\n")
+        state = self.app.load_state(self.root)
+        state["processed"]["note-2"]["prevention_targets"] = [str(unrelated)]
+        self.app.save_state(self.root, state)
+        self.manifest["files"][-1] = {**self.app.snapshot(str(unrelated)), "contains": ["Preserve another rule."]}
+        self.assertEqual(self.record(), 0)
+        unrelated_ref = self.app.load_state(self.root)["processed"]["note-2"]["integration_receipt"]
+        state = self.app.load_state(self.root)
+        state["processed"]["note-2"]["prevention_targets"] = [str(source)]
+        self.app.save_state(self.root, state)
+        self.manifest["files"][-1] = {**self.app.snapshot(str(source)), "contains": ["Preserve evidence."]}
+        self.assertEqual(self.record(), 0)
+        second_ref = self.app.load_state(self.root)["processed"]["note-2"]["integration_receipt"]
+        self.assertNotEqual(prior_ref, second_ref)
+        self.manifest["note_ids"] = ["note-1", "note-2"]
         git(repo, "worktree", "remove", str(retired))
         target.write_text("# Instructions\n\nPreserve evidence and review successors.\n")
         note = {"path": str(self.note), "sha256": digest(self.note)}
@@ -419,18 +456,49 @@ class IntegrationTests(unittest.TestCase):
                    "source_root": str(retired), "target_root": str(repo), "source_commit": commit,
                    "target_head": commit, "common_dir": str(repo / ".git"), "note": note,
                    "snapshot": snapshot, "prior_receipt": {"path": str(prior), "sha256": digest(prior)},
-                   "target_sha256": digest(target), "note_impacts": [{"note_id": "note-1", "note": note,
-                       "disposition": "preserved", "reason": "The successor retains the obligation.",
-                       "prevention_targets": [str(source)], "detection_targets": []}]}
-        proposal = {"note_ids": ["note-1"], "relocations": [mapping], "coherence": {"level": "council",
+                   "target_sha256": digest(target), "note_impacts": [
+                       {"note_id": n, "note": ref, "receipt": receipt, "disposition": "preserved",
+                        "reason": "The successor retains the obligation.", "prevention_targets": [str(source)],
+                        "detection_targets": []} for n, ref, receipt in (
+                           ("note-1", note, prior_ref), ("note-2", self.app.snapshot(str(second)), second_ref))]}
+        second_mapping = {**mapping, "note_id": "note-2", "note": self.app.snapshot(str(second))}
+        proposal = {"note_ids": ["note-1", "note-2"], "relocations": [mapping, second_mapping], "coherence": {"level": "council",
                     "targets": [{"path": str(target), "operation": "refine", "before": snapshot}]}}
         covered = {str(target): digest(target)}
         result = learning_integration.verify_relocations(proposal, covered)
         self.assertEqual(result["note-1"][str(source)], str(target))
+        unrelated_proposal = copy.deepcopy(proposal)
+        for item in unrelated_proposal["relocations"]:
+            item["note_impacts"][1]["receipt"] = unrelated_ref
+        unrelated_state = self.app.load_state(self.root)
+        unrelated_state["processed"]["note-2"]["integration_receipt"] = unrelated_ref
+        with self.assertRaisesRegex(self.app.ConfigError, "source lineage"):
+            self.app.validate_relocation_bindings(self.root, unrelated_proposal, unrelated_state)
         self.manifest["files"][-1] = {**self.app.snapshot(str(target)), "contains": ["Preserve evidence"]}
-        self.manifest["relocations"] = [mapping]
+        self.manifest["relocations"] = [mapping, second_mapping]
         self.assertEqual(self.record(), 0)
         self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 0)
+        state = self.app.load_state(self.root)["processed"]
+        self.assertEqual(state["note-1"]["integration_receipt"], state["note-2"]["integration_receipt"])
+        for mutation in ("wrong-hash", "wrong-note", "missing"):
+            altered = copy.deepcopy(proposal)
+            impacts = altered["relocations"][0]["note_impacts"]
+            if mutation == "wrong-hash":
+                impacts[1]["receipt"]["sha256"] = "0" * 64
+            elif mutation == "wrong-note":
+                impacts[0]["receipt"] = second_ref
+            else:
+                del impacts[1]["receipt"]
+            with self.subTest(mutation=mutation), self.assertRaises((ValueError, KeyError, OSError)):
+                learning_integration.verify_relocations(altered, covered)
+        original_review = Path(json.loads(prior.read_bytes())["manifest"]["coherence"]["reviews"][0]["evidence"]["path"])
+        review_bytes = original_review.read_bytes()
+        try:
+            original_review.write_bytes(review_bytes + b"tampered\n")
+            with self.assertRaisesRegex(ValueError, "Historical receipt review evidence changed"):
+                learning_integration.verify_relocations(proposal, covered)
+        finally:
+            original_review.write_bytes(review_bytes)
         for field, value in (("source_commit", "0" * 40), ("source_root", str(repo)),
                              ("target_head", "0" * 40), ("relation", "semantic-successor")):
             altered = copy.deepcopy(proposal)

@@ -6,6 +6,14 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.2.1] - 2027-01-02
+
+### Fixed
+
+- Reconcile retired-target note groups split across verified historical receipts,
+  binding each note's current receipt and its review evidence before recording
+  a single new group receipt.
+
 ## [2.2.0] - 2027-01-01
 
 ### Added

@@ -174,19 +174,36 @@ prove completion.
    report. Pass `--run-id ID` to each `finalize-note` so the integration audit
    can identify every note processed by this run. Recheck the initial inventory
    before finishing. For every unresolved
-   note record its concrete blocker and next action; continue working if it has
-   no blocker. A short elapsed time, batch boundary, report preparation or an
-   unrelated pending audit is not a reason to stop. Use partial only for a real
-   interruption or blocker and state it; do not treat unassessed notes as
-   blocked. Include counts and the oldest remaining note in the report. Finish
-   with the actual status and every changed target. For partial or failed runs,
+   note, try its next action when authorized and feasible. Compare the result
+   with the last assessment and record the action and new evidence, or the
+   unchanged dependency and what must change before retrying. A fresh hash or
+   repeated blocker is a recheck, not a resolution. For an active-owner
+   conflict, verify the exact overlapping target or receipt dependency.
+   An active chat alone does not block a verified nonoverlapping change.
+   Save the ready delta and exact target preimage, identify the
+   owning chat or worktree, and record it and the acceptance check in the
+   source-linked issue with a saved evidence reference. Check for owner
+   progress at the next run.
+   Continue independent notes while waiting. A short elapsed time, batch
+   boundary, report preparation or an unrelated pending audit is not a reason
+   to stop. Use partial only for a real interruption or blocker and state it.
+   Keep unassessed sources distinct from verified blockers. Finish with the
+   actual status and every changed target. For partial or failed runs,
    pass `--blocker-scope notes`, `operational`, `mixed` or `unknown` only when
    that classification is supported; use `unknown` when unsure. Record each
    operational blocker as an issue before finishing.
+   In the report, count verified closures, new blockers or handoffs, and
+   unchanged holds separately, and identify the oldest remaining note.
+   Lead the chat summary with what changed. If only unchanged holds remain,
+   use one brief per-run status and suppress the repeat user alert.
 6. Follow the consolidation skill's `references/integration.md`: reconcile
    owning sources and complete installed copies, review pending template
    handoffs, refresh affected generated consumers and record current integration
-   receipts. Verify current-run notes with `integration-audit --run-id ID
+   receipts. Before editing a shared target, identify existing verified
+   receipts it would invalidate. Renew those specific receipts against the
+   verified new bytes before counting the new lesson as closed. If preservation
+   cannot be proved, keep the proposed edit isolated.
+   Verify current-run notes with `integration-audit --run-id ID
    --require-verified`, then use `pipeline-finish --require-integration`;
    `processed`, a draft or an
    out-of-sync report alone cannot establish integration. Keep incomplete

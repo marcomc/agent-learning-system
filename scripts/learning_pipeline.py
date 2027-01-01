@@ -1711,6 +1711,15 @@ class Pipeline:
                        for key in ("runs", "issues", "weekly", "threads", "sent"))
                 or (state.get("outbox") is not None and not isinstance(state["outbox"], dict))):
             raise ValueError("Malformed pipeline state; preserve it for reconciliation.")
+        held = state.get("uncertain_notifications", {})
+        if not isinstance(held, dict) or any(
+            not isinstance(record, dict) or record.get("digest_id") != key
+            or not isinstance(record.get("items"), list) or not record["items"]
+            or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                   or not item["id"] or not item.get("signature") for item in record["items"])
+            for key, record in held.items()
+        ):
+            raise ValueError("Malformed uncertain notification ledger; preserve it for reconciliation.")
         return state
 
     def save(self, state: dict[str, Any]) -> None:
@@ -3289,9 +3298,16 @@ class Pipeline:
         ordinary = state["threads"].get("ordinary", "")
         url = chat_url(ordinary) if ordinary else ""
         live = {note["id"]: note for note in notes}
+        held_notes = {key: set() for key in ("inbox-backlog", "unclassified-notes")}
+        for record in state.get("uncertain_notifications", {}).values():
+            for item in record["items"]:
+                if item["id"] in held_notes:
+                    held_notes[item["id"]].update(item.get("note_ids", []))
         items = []
         aged, unknown = [], []
         for note in inbox or []:
+            if note["id"] in held_notes["inbox-backlog"]:
+                continue
             try:
                 created = datetime.fromisoformat(note.get("created_at", ""))
                 if created.tzinfo is None:
@@ -3363,7 +3379,7 @@ class Pipeline:
             if language == "en":
                 item["content_revision"] = issue_notification_revision(issue)
             items.append({**item, "chat_url": url})
-        unclassified = set(live) - covered
+        unclassified = set(live) - covered - held_notes["unclassified-notes"]
         if unclassified:
             items.append({"id": "unclassified-notes", "status": "investigate", "title": "Assessment pending",
                           "description": f"{len(unclassified)} note(s) still need agent classification. This is not an approval request.",
@@ -3475,6 +3491,8 @@ class Pipeline:
             item["signature"] = fingerprint(item)
         due = []
         for item in items:
+            if self.notification_conflicts(state, item):
+                continue
             sent = state["sent"].get(item["id"], {})
             last = datetime.fromisoformat(sent["at"]) if sent.get("at") else None
             if (sent.get("signature") not in ({item["signature"]} | legacy_signatures.get(item["id"], set()))
@@ -3494,6 +3512,8 @@ class Pipeline:
             state = self.load()
             if state["outbox"]:
                 raise ValueError("An earlier notification has no delivery receipt; reconcile it before sending again.")
+            if any(self.notification_conflicts(state, item) for item in digest["items"]):
+                raise ValueError("A notification item has uncertain delivery; reconcile it before sending again.")
             if refresh is not None:
                 latest = refresh(state)
                 if latest is None or latest["digest_id"] != digest["digest_id"]:
@@ -3506,19 +3526,64 @@ class Pipeline:
                                "created_at": datetime.now().astimezone().isoformat()}
             self.save(state)
 
-    def acknowledge(self, digest_id: str, receipt: str, delivered: bool = True) -> None:
-        if not clean(receipt):
-            raise ValueError("Provider delivery evidence or a verified non-delivery reason is required.")
+    @staticmethod
+    def notification_conflicts(state: dict[str, Any], item: dict[str, Any]) -> bool:
+        for record in state.get("uncertain_notifications", {}).values():
+            for held in record["items"]:
+                if held["id"] != item["id"]:
+                    continue
+                if item["id"] in {"inbox-backlog", "unclassified-notes"} and held.get("note_ids") and item.get("note_ids"):
+                    if set(held["note_ids"]).isdisjoint(item["note_ids"]):
+                        continue
+                return True
+        return False
+
+    def quarantine_notification(self, digest_id: str) -> None:
         with self.lock():
             state = self.load()
             pending = state["outbox"]
             if not pending or pending["digest_id"] != digest_id:
                 raise ValueError("Notification does not match the pending submission.")
+            now = datetime.now().astimezone()
+            if now - datetime.fromisoformat(pending["created_at"]) < timedelta(days=1):
+                raise ValueError("Only a pending notification at least 24 hours old can be quarantined.")
+            held = state.setdefault("uncertain_notifications", {})
+            if digest_id in held or not isinstance(pending.get("items"), list) or not pending["items"] or any(
+                not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not item["id"] or not item.get("signature") for item in pending["items"]
+            ):
+                raise ValueError("Notification cannot be quarantined without a unique digest and items.")
+            held[digest_id] = {**pending, "quarantined_at": now.isoformat()}
+            state["outbox"] = None
+            self.save(state)
+
+    def acknowledge(self, digest_id: str, receipt: str, delivered: bool = True) -> None:
+        if not clean(receipt):
+            raise ValueError("Provider delivery evidence or a verified non-delivery reason is required.")
+        with self.lock():
+            state = self.load()
+            outbox = state["outbox"]
+            held = state.get("uncertain_notifications", {})
+            in_outbox = bool(outbox and outbox["digest_id"] == digest_id)
+            pending = outbox if in_outbox else held.get(digest_id)
+            if not pending:
+                raise ValueError("Notification does not match the pending submission.")
             if delivered:
                 for item in pending["items"]:
+                    previous = state["sent"].get(item["id"], {})
+                    if (not in_outbox and previous.get("at")
+                            and datetime.fromisoformat(previous["at"]) > datetime.fromisoformat(pending["created_at"])):
+                        continue  # An older held digest must not replace newer delivery evidence.
                     state["sent"][item["id"]] = {"signature": item["signature"],
                                                  "at": datetime.now().astimezone().isoformat(), "receipt": clean(receipt)}
-            state["outbox"] = None
+            if in_outbox:
+                state["outbox"] = None
+            else:
+                state.setdefault("notification_reconciliations", []).append({
+                    **pending, "delivered": delivered, "receipt": clean(receipt),
+                    "reconciled_at": datetime.now().astimezone().isoformat(),
+                })
+                del held[digest_id]
             self.save(state)
 
 

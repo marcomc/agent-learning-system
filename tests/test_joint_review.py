@@ -345,6 +345,69 @@ class JointReviewTests(unittest.TestCase):
         frontmatter, _body = module.read_note(archived)
         self.assertEqual(module.parse_json_list(frontmatter["prevention_targets"]), [relative_target])
 
+    def test_legacy_routing_migration_keeps_original_values_in_the_archive(self) -> None:
+        note, sibling = self.note("a"), self.note("b")
+        frontmatter, body = module.read_note(note)
+        legacy = "missing.py with historical rationale"
+        frontmatter["prevention_targets"] = json.dumps([legacy, "project-local:learning-system"])
+        frontmatter["detection_targets"] = json.dumps(["legacy-skill"])
+        module.write_note(note, frontmatter, body)
+        receipt, _ = self.receipt([note, sibling])
+
+        args = (
+            "finalize-note", "--file", str(note), "--status", "processed",
+            "--rationale", "Replace invalid historical targets with reviewed guidance.",
+            "--review-evidence", str(receipt), "--enforce-routing",
+            "--scope", "skill-prevention", "--routing-rationale", "Verified instruction owner.",
+            "--prevention-target", str(self.target), "--detection-target", str(self.target),
+            "--drop-legacy-prevention-target", legacy, "--drop-legacy-detection-target", "legacy-skill",
+        )
+        result = self.run_helper(*args)
+        archived, _ = module.read_note(Path(result.stdout.strip()))
+        self.assertEqual(json.loads(archived["prevention_targets"]), [
+            "project-local:learning-system", str(self.target),
+        ])
+        self.assertEqual(json.loads(archived["detection_targets"]), [str(self.target)])
+        removed = {"prevention_targets": [legacy], "detection_targets": ["legacy-skill"]}
+        self.assertEqual(json.loads(archived["legacy_routing_removed"]), removed)
+        self.assertEqual(module.load_state(self.root)["processed"]["a"]["legacy_routing_removed"], removed)
+
+    def test_legacy_routing_migration_rejects_unsafe_replacements_and_sources(self) -> None:
+        note, sibling = self.note("a"), self.note("b")
+        frontmatter, body = module.read_note(note)
+        missing = "old-skill"
+        frontmatter["prevention_targets"] = json.dumps([missing, str(self.target), "AGENTS.md"])
+        module.write_note(note, frontmatter, body)
+        receipt, _ = self.receipt([note, sibling])
+        foreign = self.directory / "foreign.md"
+        foreign.write_bytes(note.read_bytes())
+        unreviewed = self.target.parent / "CLAUDE.md"
+        unreviewed.write_text("# Unreviewed instruction\n")
+        arguments = (
+            "finalize-note", "--status", "processed", "--rationale", "Legacy target correction.",
+            "--enforce-routing", "--scope", "skill-prevention", "--routing-rationale", "Verify owner.",
+        )
+        for source, legacy, replacement, with_receipt, expected in (
+            (note, missing, self.target, False, "reviewed finalization"),
+            (note, str(self.target), self.target, True, "recorded unresolved"),
+            (note, "AGENTS.md", self.target, True, "recorded unresolved"),
+            (note, "unknown", self.target, True, "recorded unresolved"),
+            (note, missing, None, True, "explicit replacement"),
+            (note, missing, unreviewed, True, "Concrete routing targets"),
+            (foreign, missing, self.target, True, "outside learning store"),
+        ):
+            with self.subTest(expected=expected):
+                before = source.read_bytes()
+                options = ["--file", str(source), "--drop-legacy-prevention-target", legacy]
+                if replacement:
+                    options.extend(("--prevention-target", str(replacement)))
+                if with_receipt:
+                    options.extend(("--review-evidence", str(receipt)))
+                result = self.run_helper(*arguments, *options, check=False)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertEqual(source.read_bytes(), before)
+
     def test_extensionless_logical_target_scheme_remains_supported(self) -> None:
         notes = [self.note("a"), self.note("b")]
         receipt, _ = self.receipt(notes)

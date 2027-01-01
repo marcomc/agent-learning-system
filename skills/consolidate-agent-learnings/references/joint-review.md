@@ -47,6 +47,10 @@ deployment, publication, spending, credential changes or changes to live data.
 Recheck obsolete routing blockers: resolve existing project aliases, inspect
 the target and preserve unrelated edits. Add an owned instruction target when
 appropriate; leave conflicts with user intent or uncertain ownership unresolved.
+For an invalid historical routing target, use the reviewed legacy-target
+replacement options in `finalize-note --help` and the repository README. Supply
+exact recorded values and a verified replacement for each affected target kind;
+preserve the archived removal history. Do not drop valid or logical targets.
 For a dirty or untracked target, read its current instructions and scoped diff.
 Verify existing coverage or apply a nonconflicting bounded instruction change
 while preserving the surrounding work. Repository cleanliness is not a gate.

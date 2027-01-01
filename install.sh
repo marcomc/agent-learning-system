@@ -135,13 +135,13 @@ print(backup)
   "${HOME}/.agents/skills" "${HOME}/.codex/skills")
 
 mkdir -p "${CONFIG_DIR}"
-repo_value=$(quote_env "${SCRIPT_DIR}")
-learning_dir_value=$(quote_env "${LEARNING_DIR}")
-store_name_value=$(quote_env "AI Agent Learnings")
-obsidian_provider_value=$(quote_env "${OBSIDIAN_PROVIDER}")
-email_value=$(quote_env "${EMAIL}")
-email_provider_value=$(quote_env "${EMAIL_PROVIDER}")
-skill_mode_value=$(quote_env "${SKILL_MODE}")
+repo_value=$(set -e; quote_env "${SCRIPT_DIR}")
+learning_dir_value=$(set -e; quote_env "${LEARNING_DIR}")
+store_name_value=$(set -e; quote_env "AI Agent Learnings")
+obsidian_provider_value=$(set -e; quote_env "${OBSIDIAN_PROVIDER}")
+email_value=$(set -e; quote_env "${EMAIL}")
+email_provider_value=$(set -e; quote_env "${EMAIL_PROVIDER}")
+skill_mode_value=$(set -e; quote_env "${SKILL_MODE}")
 {
   printf 'AGENT_LEARNING_REPO=%s\n' "${repo_value}"
   printf 'AGENT_LEARNING_DIR=%s\n' "${learning_dir_value}"

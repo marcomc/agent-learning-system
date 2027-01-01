@@ -446,6 +446,39 @@ def enforce_routing_contract(metadata: dict[str, Any]) -> None:
         raise ConfigError("Routing metadata requires --detection-target for skill-detection scope.")
 
 
+def migrate_legacy_routing(
+    args: argparse.Namespace, root: Path, source: Path, fm: dict[str, str], routing: dict[str, Any]
+) -> dict[str, list[str]]:
+    removed = {
+        "prevention_targets": unique_values(getattr(args, "drop_legacy_prevention_target", None) or []),
+        "detection_targets": unique_values(getattr(args, "drop_legacy_detection_target", None) or []),
+    }
+    if not any(removed.values()):
+        return {}
+    if (source.parent != (root / "needs-review").resolve() or args.status != "processed"
+            or not args.review_evidence or not args.enforce_routing):
+        raise ConfigError("Legacy routing migration requires reviewed finalization from Needs Review with enforced routing.")
+    project = Path(fm["project_path"]).expanduser().resolve() if fm.get("project_path") else None
+    for field, values in removed.items():
+        if not values:
+            continue
+        original = coerce_list(fm.get(field))
+        for value in values:
+            path = concrete_routing_target_path(value)
+            project_path = concrete_routing_target_path(value, base=project) if project else None
+            if value not in original or path is None or path.exists() or (project_path and project_path.exists()):
+                raise ConfigError(f"Only a recorded unresolved legacy target can be removed: {value}")
+        replacements = getattr(args, field.removesuffix("s"), None) or []
+        if not any(
+            (path := concrete_routing_target_path(value)) is not None
+            and path.is_file() and instruction_target(path, root)
+            for value in replacements
+        ):
+            raise ConfigError(f"Legacy {field} require an explicit replacement instruction target.")
+        routing[field] = [value for value in routing[field] if value not in values]
+    return removed
+
+
 def apply_routing_frontmatter(fm: dict[str, str], metadata: dict[str, Any]) -> None:
     fm["lesson_family"] = str(metadata["lesson_family"])
     fm["scope"] = str(metadata["scope"])
@@ -1182,6 +1215,7 @@ def command_finalize_note(args: argparse.Namespace) -> int:
         if active and not args.run_id:
             raise ConfigError("Finalization during an active consolidation requires the active --run-id.")
         routing = routing_from_args(args, fm, body, source)
+        legacy_routing = migrate_legacy_routing(args, root, source, fm, routing)
         if args.enforce_routing:
             enforce_routing_contract(routing)
         apply_routing_frontmatter(fm, routing)
@@ -1207,6 +1241,8 @@ def command_finalize_note(args: argparse.Namespace) -> int:
                 config, root, source, note_id, body, args, state, routing
             )
             fm.update(review_metadata)
+        if legacy_routing:
+            fm["legacy_routing_removed"] = json.dumps(legacy_routing, sort_keys=True)
         store_directory(root, dest.parent).mkdir(parents=True, exist_ok=True)
         final = dest if source == dest.resolve() else unique_path(dest)
         result_text = render_frontmatter(fm, body)
@@ -1249,6 +1285,8 @@ def command_finalize_note(args: argparse.Namespace) -> int:
                 entry[key] = fm[key]
         if review_metadata:
             entry["review_archive_sha256"] = hashlib.sha256(result_text.encode()).hexdigest()
+        if legacy_routing:
+            entry["legacy_routing_removed"] = legacy_routing
         journal_dir = store_directory(root, root / "state" / "finalizations")
         journal = journal_dir / f"{hashlib.sha256(note_id.encode()).hexdigest()}.json"
         transaction = {
@@ -2322,6 +2360,9 @@ def command_pipeline(args: argparse.Namespace) -> int:
     elif operation == "notify-ack":
         pipeline.acknowledge(args.digest_id, args.receipt, not args.not_delivered)
         result = {"acknowledged": args.digest_id, "delivered": not args.not_delivered}
+    elif operation == "notify-quarantine":
+        pipeline.quarantine_notification(args.digest_id)
+        result = {"quarantined": args.digest_id, "delivery": "unknown"}
     else:
         raise ConfigError("Unsupported pipeline operation.")
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -3439,6 +3480,10 @@ def build_parser() -> argparse.ArgumentParser:
     finalize.add_argument("--rationale", required=True)
     finalize.add_argument("--run-id", default="")
     finalize.add_argument("--review-evidence", help="Approved autonomous instruction-only decision receipt under configured reports")
+    finalize.add_argument("--drop-legacy-prevention-target", action="append",
+                          help="Replace an exact unresolved historical prevention target during reviewed finalization")
+    finalize.add_argument("--drop-legacy-detection-target", action="append",
+                          help="Replace an exact unresolved historical detection target during reviewed finalization")
     add_routing_arguments(finalize, include_enforce=True)
     finalize.set_defaults(func=command_finalize_note)
 
@@ -3567,6 +3612,10 @@ def build_parser() -> argparse.ArgumentParser:
     ack.add_argument("--receipt", required=True)
     ack.add_argument("--not-delivered", action="store_true", help="Clear only after verified non-delivery")
     ack.set_defaults(func=command_pipeline)
+    quarantine = sub.add_parser("notify-quarantine",
+                                help="Isolate a stale unconfirmed digest without replaying its items")
+    quarantine.add_argument("--digest-id", required=True)
+    quarantine.set_defaults(func=command_pipeline)
 
     send_email = sub.add_parser("send-email")
     send_email.add_argument("--subject", required=True)

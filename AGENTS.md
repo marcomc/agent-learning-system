@@ -4,6 +4,10 @@ Follow `$HOME/AGENTS.md` for the canonical user-wide policy.
 
 Additional repository rules:
 
+- Before finishing a consolidation run, compare every residual decision with
+  its persisted source-linked issue and current source and target hashes. Resolve
+  missing or stale issue evidence before closing the run; retain the existing
+  Goal seal as the independent final check.
 - Before instruction promotion, apply the consolidation skill's
   `references/coherence.md`: review the whole affected contract with proportionate
   independent coverage and retain current semantic and distribution proof.

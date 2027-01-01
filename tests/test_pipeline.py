@@ -2313,6 +2313,31 @@ class PipelineTests(unittest.TestCase):
         result = self.pipeline.bind_goal("labelled", run["initial_fingerprint"], ORDINARY, str(receipt))
         self.assertEqual(result["run_id"], "labelled")
 
+    def test_goal_receipt_accepts_sentence_period_without_accepting_hash_suffixes(self):
+        run = self.pipeline.begin("punctuation", "noon", [], [], [])
+        receipt = Path(self.goal_receipt("punctuation", run["initial_fingerprint"]))
+        data = json.loads(receipt.read_text())
+        prefix = f"Agent Learning baseline punctuation initial_fingerprint {run['initial_fingerprint']}"
+        for suffix in ("x", "-extra", ".extra", "..extra", "...extra", "_extra"):
+            data["goal"]["objective"] = prefix + suffix
+            receipt.write_text(json.dumps(data))
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "does not match"):
+                self.pipeline.bind_goal("punctuation", run["initial_fingerprint"], ORDINARY, str(receipt))
+        data["goal"]["objective"] = prefix + ". Process every independent note."
+        receipt.write_text(json.dumps(data))
+        result = self.pipeline.bind_goal("punctuation", run["initial_fingerprint"], ORDINARY, str(receipt))
+        self.assertEqual(result["run_id"], "punctuation")
+        args = self.app.build_parser().parse_args([
+            "pipeline-goal-bind", "--run-id", "punctuation", "--initial-fingerprint", run["initial_fingerprint"],
+            "--goal-thread-id", ORDINARY, "--goal-receipt", str(receipt),
+        ])
+        output = io.StringIO()
+        with patch.object(self.app, "load_config", return_value={}), \
+             patch.object(self.app, "learning_root", return_value=self.root), \
+             patch.object(self.app, "pipeline_store", return_value=self.pipeline), redirect_stdout(output):
+            self.app.command_pipeline(args)
+        self.assertEqual(json.loads(output.getvalue())["run_id"], "punctuation")
+
     def test_goal_receipt_rejects_identity_embedded_in_another_objective(self):
         run = self.pipeline.begin("embedded", "noon", [], [], [])
         receipt = Path(self.goal_receipt("embedded", run["initial_fingerprint"]))
@@ -4901,6 +4926,140 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNotNone(self.pipeline.status()["outbox"])
         with self.assertRaisesRegex(self.app.ConfigError, "reconciliation"):
             self.app.command_notify(args)
+
+    def test_quarantined_digest_blocks_its_items_but_allows_an_independent_digest(self):
+        now = datetime.now().astimezone()
+        old_inbox = [{"id": "old", "created_at": (now - timedelta(days=2)).isoformat()}]
+        old = self.pipeline.digest(self.pipeline.status(), [{"id": "old"}], now, inbox=old_inbox)
+        self.pipeline.reserve(old)
+        with self.assertRaisesRegex(ValueError, "24 hours"):
+            self.pipeline.quarantine_notification(old["digest_id"])
+        state = self.pipeline.status()
+        state["outbox"]["created_at"] = (now - timedelta(days=2)).isoformat()
+        self.pipeline.save(state)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.pipeline.quarantine_notification("wrong")
+        self.pipeline.quarantine_notification(old["digest_id"])
+        with self.assertRaisesRegex(ValueError, "uncertain delivery"):
+            self.pipeline.reserve(old)
+        state = self.pipeline.status()
+        self.assertIsNone(state["outbox"])
+        self.assertEqual(state["uncertain_notifications"][old["digest_id"]]["items"], old["items"])
+        self.assertFalse(state["sent"])
+        other_notes = [{"id": "unrelated", "title": "Review the independent lesson", "review_decision": "pending"}]
+        independent = self.pipeline.digest(state, other_notes, now, inbox=old_inbox)
+        self.assertIsNotNone(independent)
+        self.assertNotIn("inbox-backlog", [item["id"] for item in independent["items"]])
+        new_inbox = [{"id": "new", "created_at": (now - timedelta(days=2)).isoformat()}]
+        with_new = self.pipeline.digest(state, [{"id": "old"}, {"id": "new"}], now, inbox=old_inbox + new_inbox)
+        aggregates = {item["id"]: item["note_ids"] for item in with_new["items"] if "note_ids" in item}
+        self.assertEqual(aggregates, {"inbox-backlog": ["new"], "unclassified-notes": ["new"]})
+        self.pipeline.reserve(independent)
+        self.pipeline.acknowledge(old["digest_id"], "Provider verified no submission", delivered=False)
+        resumed = self.pipeline.status()
+        self.assertEqual(resumed["outbox"]["digest_id"], independent["digest_id"])
+        self.assertFalse(resumed["uncertain_notifications"])
+        self.assertFalse(resumed["notification_reconciliations"][0]["delivered"])
+        self.assertIsNotNone(self.pipeline.digest(resumed, [], now, inbox=old_inbox))
+
+    def test_older_quarantined_delivery_preserves_newer_aggregate_receipt(self):
+        now = datetime.now().astimezone()
+        created = (now - timedelta(days=2)).isoformat()
+        old = self.pipeline.digest(self.pipeline.status(), [], now, inbox=[{"id": "old", "created_at": created}])
+        self.pipeline.reserve(old)
+        state = self.pipeline.status()
+        state["outbox"]["created_at"] = created
+        self.pipeline.save(state)
+        self.pipeline.quarantine_notification(old["digest_id"])
+        new_inbox = [{"id": "new", "created_at": created}]
+        new = self.pipeline.digest(self.pipeline.status(), [], now, inbox=new_inbox)
+        self.pipeline.reserve(new)
+        self.pipeline.acknowledge(new["digest_id"], "New delivery confirmed")
+        self.pipeline.acknowledge(old["digest_id"], "Old delivery confirmed")
+        state = self.pipeline.status()
+        self.assertEqual(state["sent"]["inbox-backlog"]["signature"], new["items"][0]["signature"])
+        self.assertIsNone(self.pipeline.digest(state, [], now, inbox=new_inbox))
+
+    def test_quarantined_aggregate_receipts_follow_reservation_order(self):
+        now = datetime.now().astimezone()
+        for order in ((0, 1), (1, 0)):
+            with self.subTest(order=order):
+                digests = []
+                for index in range(2):
+                    inbox = [{"id": f"note-{index}", "created_at": (now - timedelta(days=4)).isoformat()}]
+                    digest = self.pipeline.digest(self.pipeline.status(), [], now, inbox=inbox)
+                    self.pipeline.reserve(digest)
+                    state = self.pipeline.status()
+                    state["outbox"]["created_at"] = (now - timedelta(days=3-index)).isoformat()
+                    self.pipeline.save(state)
+                    self.pipeline.quarantine_notification(digest["digest_id"])
+                    digests.append(digest)
+                for index in order:
+                    self.pipeline.acknowledge(digests[index]["digest_id"], "Delivery confirmed")
+                    # Simulate a delivery acknowledged by the previous runtime.
+                    if index == order[0]:
+                        legacy = self.pipeline.status()
+                        legacy["sent"]["inbox-backlog"].pop("reserved_at")
+                        self.pipeline.save(legacy)
+                state = self.pipeline.status()
+                self.assertEqual(state["sent"]["inbox-backlog"]["signature"], digests[1]["items"][0]["signature"])
+                self.assertIsNone(self.pipeline.digest(state, [], now, inbox=inbox))
+                self.pipeline.save({**state, "sent": {}, "uncertain_notifications": {}, "notification_reconciliations": [],
+                                    "notification_aggregate_coverage": {}})
+
+    def test_reconciled_aggregate_notes_remain_covered_across_cohort_changes(self):
+        now = datetime.now().astimezone()
+        created = (now - timedelta(days=4)).isoformat()
+        def preview(ids, when=now):
+            notes = [{"id": key} for key in ids]
+            inbox = [{"id": key, "created_at": created} for key in ids]
+            return self.pipeline.digest(self.pipeline.status(), notes, when, inbox=inbox)
+
+        first = preview(["a"])
+        self.pipeline.reserve(first)
+        state = self.pipeline.status()
+        state["outbox"]["created_at"] = created
+        self.pipeline.save(state)
+        self.pipeline.quarantine_notification(first["digest_id"])
+        second = preview(["a", "b"])
+        self.assertEqual({i["id"]: i["note_ids"] for i in second["items"]},
+                         {"inbox-backlog": ["b"], "unclassified-notes": ["b"]})
+        self.pipeline.reserve(second)
+        self.pipeline.acknowledge(second["digest_id"], "Second delivered")
+        self.pipeline.acknowledge(first["digest_id"], "First delivered")
+        self.assertIsNone(preview(["a", "b"]))
+        third = preview(["a", "b", "c"])
+        self.assertEqual({i["id"]: i["note_ids"] for i in third["items"]},
+                         {"inbox-backlog": ["c"], "unclassified-notes": ["c"]})
+        self.assertIsNone(preview(["a"]))
+        expired = preview(["a", "b"], now + timedelta(days=8))
+        self.assertIsNotNone(expired)
+        self.assertEqual({i["id"]: i["note_ids"] for i in expired["items"]},
+                         {"inbox-backlog": ["a", "b"], "unclassified-notes": ["a", "b"]})
+
+    def test_non_delivery_does_not_cover_aggregate_notes(self):
+        now = datetime.now().astimezone()
+        created = (now - timedelta(days=4)).isoformat()
+        inbox = [{"id": "a", "created_at": created}]
+        digest = self.pipeline.digest(self.pipeline.status(), [], now, inbox=inbox)
+        self.pipeline.reserve(digest)
+        state = self.pipeline.status()
+        state["outbox"]["created_at"] = created
+        self.pipeline.save(state)
+        self.pipeline.quarantine_notification(digest["digest_id"])
+        self.pipeline.acknowledge(digest["digest_id"], "Verified non-delivery", delivered=False)
+        self.assertIsNotNone(self.pipeline.digest(self.pipeline.status(), [], now, inbox=inbox))
+
+    def test_legacy_aggregate_signature_without_note_ids(self):
+        now = datetime.now().astimezone()
+        inbox = [{"id": "a", "created_at": (now - timedelta(days=2)).isoformat()}]
+        digest = self.pipeline.digest(self.pipeline.status(), [], now, inbox=inbox)
+        state = self.pipeline.status()
+        state["sent"]["inbox-backlog"] = {"signature": digest["items"][0]["signature"], "at": now.isoformat()}
+        self.pipeline.save(state)
+        self.assertIsNone(self.pipeline.digest(state, [], now, inbox=inbox))
+        changed = inbox + [{"id": "b", "created_at": inbox[0]["created_at"]}]
+        self.assertIsNotNone(self.pipeline.digest(state, [], now, inbox=changed))
 
     def test_mime_alternatives_and_header_injection_rejection(self):
         with patch.object(self.app.shutil, "which", return_value="msmtp"), patch.object(self.app.subprocess, "run") as run:

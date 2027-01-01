@@ -405,6 +405,13 @@ without checking a human approval box. See the
 [Joint Review contract](skills/consolidate-agent-learnings/references/joint-review.md)
 for the receipt schema, validation and grouped-question workflow.
 
+To repair a historical routing label during reviewed finalization, pass
+`--drop-legacy-prevention-target` or `--drop-legacy-detection-target` with the
+exact recorded value and supply its corresponding replacement instruction
+target. This requires a current autonomous receipt and enforced routing.
+Existing and valid logical targets are preserved. Removed values remain in
+the archive and the processed index.
+
 ## Instruction and Skill Context
 
 ```mermaid
@@ -646,6 +653,11 @@ The email automation uses `notify --send-msmtp`. Set the optional
 `AGENT_LEARNING_EMAIL_FROM` to a sender already verified by the mail provider;
 the recipient remains `AGENT_LEARNING_EMAIL`. Reinstalling rewrites the config,
 so restore the sender setting after an installation.
+
+If a notification has no confirmed delivery after 24 hours, use
+`notify-quarantine --digest-id ID` to retain its reservation and withhold its
+items while independent notifications continue. Use `notify-ack` to reconcile
+the held digest when the provider supplies delivery or non-delivery evidence.
 
 ## Validation
 

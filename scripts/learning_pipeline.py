@@ -3288,6 +3288,31 @@ class Pipeline:
                 raise ValueError("Pipeline state changed during release verification; retry.")
             return result
 
+    @staticmethod
+    def aggregate_delivery_coverage(state: dict[str, Any], now: datetime) -> dict[str, dict[str, str]]:
+        coverage: dict[str, dict[str, str]] = {"inbox-backlog": {}, "unclassified-notes": {}}
+
+        def include(item: dict[str, Any], at: str) -> None:
+            if item.get("id") not in coverage or not at:
+                return
+            if now - datetime.fromisoformat(at) >= timedelta(days=7):
+                return
+            notes = coverage[item["id"]]
+            for note_id in item.get("note_ids", []):
+                if note_id not in notes or datetime.fromisoformat(notes[note_id]) < datetime.fromisoformat(at):
+                    notes[note_id] = at
+
+        for key, sent in state.get("sent", {}).items():
+            include({"id": key, "note_ids": sent.get("note_ids", [])}, sent.get("at", ""))
+        for key, notes in state.get("notification_aggregate_coverage", {}).items():
+            for note_id, at in notes.items():
+                include({"id": key, "note_ids": [note_id]}, at)
+        for record in state.get("notification_reconciliations", []):
+            if record.get("delivered"):
+                for item in record.get("items", []):
+                    include(item, record.get("reconciled_at", ""))
+        return coverage
+
     def digest(self, state: dict[str, Any], notes: list[dict[str, str]], now: datetime | None = None,
                inbox: list[dict[str, str]] | None = None) -> dict[str, Any] | None:
         now = now or datetime.now().astimezone()
@@ -3298,7 +3323,8 @@ class Pipeline:
         ordinary = state["threads"].get("ordinary", "")
         url = chat_url(ordinary) if ordinary else ""
         live = {note["id"]: note for note in notes}
-        held_notes = {key: set() for key in ("inbox-backlog", "unclassified-notes")}
+        coverage = self.aggregate_delivery_coverage(state, now)
+        held_notes = {key: set(coverage[key]) for key in ("inbox-backlog", "unclassified-notes")}
         for record in state.get("uncertain_notifications", {}).values():
             for item in record["items"]:
                 if item["id"] in held_notes:
@@ -3514,6 +3540,10 @@ class Pipeline:
                 raise ValueError("An earlier notification has no delivery receipt; reconcile it before sending again.")
             if any(self.notification_conflicts(state, item) for item in digest["items"]):
                 raise ValueError("A notification item has uncertain delivery; reconcile it before sending again.")
+            coverage = self.aggregate_delivery_coverage(state, datetime.now().astimezone())
+            if any(set(item.get("note_ids", [])).intersection(coverage.get(item["id"], {}))
+                   for item in digest["items"]):
+                raise ValueError("Notification contains recently delivered notes; prepare again.")
             if refresh is not None:
                 latest = refresh(state)
                 if latest is None or latest["digest_id"] != digest["digest_id"]:
@@ -3569,7 +3599,12 @@ class Pipeline:
             if not pending:
                 raise ValueError("Notification does not match the pending submission.")
             if delivered:
+                delivered_at = datetime.now().astimezone()
+                coverage = self.aggregate_delivery_coverage(state, delivered_at)
                 for item in pending["items"]:
+                    if item["id"] in coverage:
+                        for note_id in item.get("note_ids", []):
+                            coverage[item["id"]][note_id] = delivered_at.isoformat()
                     previous = state["sent"].get(item["id"], {})
                     previous_reservation = previous.get("reserved_at")
                     if not previous_reservation and previous:
@@ -3588,6 +3623,7 @@ class Pipeline:
                     state["sent"][item["id"]] = {"signature": item["signature"],
                                                  "reserved_at": pending["created_at"],
                                                  "at": datetime.now().astimezone().isoformat(), "receipt": clean(receipt)}
+                state["notification_aggregate_coverage"] = coverage
             if in_outbox:
                 state["outbox"] = None
             else:

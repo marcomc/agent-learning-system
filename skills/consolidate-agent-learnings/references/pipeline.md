@@ -241,7 +241,11 @@ moves that exact reservation to the uncertain ledger. All of its item IDs
 remain withheld, including edited revisions. Independent items can go through
 normal preview, reservation and delivery. Reconcile the quarantined digest
 with the same `notify-ack` command when verified evidence becomes available.
-Never automatically replay an uncertain submission.
+Never automatically replay an uncertain submission. Older normal deliveries
+may have only a signature and no note IDs. An unchanged aggregate remains
+suppressed by its signature. If its membership changes before the next
+confirmation, the original membership cannot be recovered from the signature
+and a one-time repeat is possible. New confirmations retain note coverage.
 Unchanged items are suppressed for seven days; changed questions/failures can
 be sent sooner. Revalidate before submission. `NO_ACTION_REQUIRED` means no mail.
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from learning_coherence import proposal_hash, verify_coherence
 
 
-def concrete_routing_target_path(value: str) -> Path | None:
+def concrete_routing_target_path(value: str, *, base: Path | None = None) -> Path | None:
     """Resolve file targets; logical schemes accept only extensionless leaf labels."""
     schemes = {"atom", "global", "needs-review", "project-local", "skill", "skill-detection", "skill-prevention"}
     scheme, separator, target = value.partition(":")
@@ -21,8 +21,9 @@ def concrete_routing_target_path(value: str) -> Path | None:
                 and not target.startswith((".", "~")) and not Path(target).suffix):
             return None
         if target:
-            return Path(target).expanduser().resolve()
-    return Path(value).expanduser().resolve()
+            value = target
+    path = Path(value).expanduser()
+    return ((base / path) if base is not None else path).resolve()
 
 
 def digest(path: Path) -> str:

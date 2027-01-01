@@ -405,6 +405,13 @@ without checking a human approval box. See the
 [Joint Review contract](skills/consolidate-agent-learnings/references/joint-review.md)
 for the receipt schema, validation and grouped-question workflow.
 
+To repair a historical routing label during reviewed finalization, pass
+`--drop-legacy-prevention-target` or `--drop-legacy-detection-target` with the
+exact recorded value and supply its corresponding replacement instruction
+target. This requires a current autonomous receipt and enforced routing.
+Existing and valid logical targets are preserved. Removed values remain in
+the archive and the processed index.
+
 ## Instruction and Skill Context
 
 ```mermaid

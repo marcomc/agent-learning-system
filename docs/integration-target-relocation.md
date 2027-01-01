@@ -45,3 +45,23 @@ reports and the corresponding verified target hash. Shared review reports are
 checked once per receipt and re-read after the group. A changed or ambiguous
 lineage is rejected; review and record the
 new successor normally, including all notes in the original receipt group.
+
+## Retired worktrees with a Git preimage
+
+When the historical worktree no longer exists, a version 3 mapping can prove a
+reviewed semantic successor without recreating that worktree. Use
+`relation: retired-git-semantic-successor` and replace `source_head` with
+`source_commit`, the full commit ID containing the historical file in the
+target repository. `source_root` is the canonical former worktree root and must
+remain absent and unregistered. The source and target must have the same
+repository-relative path. The current target remains a registered worktree with
+the specified common directory and exact `target_head`.
+
+Retain an independent snapshot of the historical bytes. A snapshot recovered
+from the pinned Git object is acceptable when its SHA-256 also matches the
+original receipt's file entry for the historical absolute path. This proves
+content and receipt attribution without asserting the former worktree's HEAD.
+The snapshot must match the regular Git blob at `source_commit`. The normal
+version 2 council review, complete note impacts, routing bindings and current
+target hash checks still apply. Missing Git objects, changed snapshots, a
+reappearing source root or incomplete review evidence leave the issue open.

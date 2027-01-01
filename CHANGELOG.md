@@ -6,6 +6,14 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.2.0] - 2027-01-01
+
+### Added
+
+- Verify reviewed semantic successors for retired worktrees using a pinned Git
+  preimage and the original receipt, while retaining complete note-group and
+  council-review requirements.
+
 ## [2.1.0] - 2027-01-01
 
 ### Added

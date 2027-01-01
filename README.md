@@ -654,6 +654,11 @@ The email automation uses `notify --send-msmtp`. Set the optional
 the recipient remains `AGENT_LEARNING_EMAIL`. Reinstalling rewrites the config,
 so restore the sender setting after an installation.
 
+If a notification has no confirmed delivery after 24 hours, use
+`notify-quarantine --digest-id ID` to retain its reservation and withhold its
+items while independent notifications continue. Use `notify-ack` to reconcile
+the held digest when the provider supplies delivery or non-delivery evidence.
+
 ## Validation
 
 Run `bash scripts/check.sh` for the same validation used by the installer and

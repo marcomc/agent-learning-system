@@ -233,9 +233,19 @@ connector supporting both. After provider confirmation run `notify-ack
 `notify --send-msmtp` instead of reserving for Gmail. It sends MIME alternatives
 and acknowledges only after success; the account's sender must be configured.
 
-An unacknowledged outbox blocks another send. Investigate provider evidence:
-acknowledge delivery, or clear with `notify-ack --not-delivered` and verified
-non-delivery evidence. Never automatically replay an uncertain submission.
+An unacknowledged outbox blocks another send while an earlier submission may
+be in flight. Investigate provider evidence: acknowledge delivery, or clear
+with `notify-ack --not-delivered` and verified non-delivery evidence. If the
+result is still unknown after 24 hours, `notify-quarantine --digest-id ID`
+moves that exact reservation to the uncertain ledger. All of its item IDs
+remain withheld, including edited revisions. Independent items can go through
+normal preview, reservation and delivery. Reconcile the quarantined digest
+with the same `notify-ack` command when verified evidence becomes available.
+Never automatically replay an uncertain submission. Older normal deliveries
+may have only a signature and no note IDs. An unchanged aggregate remains
+suppressed by its signature. If its membership changes before the next
+confirmation, the original membership cannot be recovered from the signature
+and a one-time repeat is possible. New confirmations retain note coverage.
 Unchanged items are suppressed for seven days; changed questions/failures can
 be sent sooner. Revalidate before submission. `NO_ACTION_REQUIRED` means no mail.
 

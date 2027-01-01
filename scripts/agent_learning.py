@@ -2360,6 +2360,9 @@ def command_pipeline(args: argparse.Namespace) -> int:
     elif operation == "notify-ack":
         pipeline.acknowledge(args.digest_id, args.receipt, not args.not_delivered)
         result = {"acknowledged": args.digest_id, "delivered": not args.not_delivered}
+    elif operation == "notify-quarantine":
+        pipeline.quarantine_notification(args.digest_id)
+        result = {"quarantined": args.digest_id, "delivery": "unknown"}
     else:
         raise ConfigError("Unsupported pipeline operation.")
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -3609,6 +3612,10 @@ def build_parser() -> argparse.ArgumentParser:
     ack.add_argument("--receipt", required=True)
     ack.add_argument("--not-delivered", action="store_true", help="Clear only after verified non-delivery")
     ack.set_defaults(func=command_pipeline)
+    quarantine = sub.add_parser("notify-quarantine",
+                                help="Isolate a stale unconfirmed digest without replaying its items")
+    quarantine.add_argument("--digest-id", required=True)
+    quarantine.set_defaults(func=command_pipeline)
 
     send_email = sub.add_parser("send-email")
     send_email.add_argument("--subject", required=True)

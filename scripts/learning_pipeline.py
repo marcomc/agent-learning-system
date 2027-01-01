@@ -1979,7 +1979,7 @@ class Pipeline:
         goal = evidence.get("goal") if isinstance(evidence, dict) else None
         objective = goal.get("objective") if isinstance(goal, dict) else None
         identity_pattern = (r"(?<![A-Za-z0-9._-])Agent Learning baseline\s+([A-Za-z0-9][A-Za-z0-9._-]{0,127})"
-                            r"\s+(?:initial_fingerprint\s+)?([a-f0-9]{64})(?![A-Za-z0-9._-])")
+                            r"\s+(?:initial_fingerprint\s+)?([a-f0-9]{64})(?![A-Za-z0-9_-]|\.(?!\s|$))")
         identities = re.findall(identity_pattern, objective) if isinstance(objective, str) else []
         if (not isinstance(goal, dict) or goal.get("status") != status or goal.get("threadId") != goal_thread_id
                 or type(goal.get("createdAt")) is not int or goal["createdAt"] <= 0

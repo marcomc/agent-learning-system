@@ -105,9 +105,14 @@ A null Goal after sealing requires checking this chat's recorded execution for
 the original successful `update_goal` result. If it matches the sealed Goal's
 identity and baseline, save that result and advance using it; do not substitute
 the null response. If no matching result can be recovered, retain the seal.
-A paused, blocked, budget- or usage-limited Goal remains untouched; report its
-state and stop its work. If Goal tools are unavailable, do not start a run or
-claim the Goal exists.
+A paused, blocked, budget- or usage-limited Goal remains untouched. Report
+the first occurrence or a changed blocker in the shared chat with the native
+identity, saved run and required recovery action. Suppress only unchanged repeat
+alerts. A blocked Goal requires the user or system to resume it in its owning
+chat. After a confirmed resume, retrieve the current native Goal, bind the exact
+saved baseline with `pipeline-goal-bind`, and continue the existing run. Preserve
+the attempt and do not mark the Goal complete or create a replacement. If Goal
+tools are unavailable, do not start a run or claim the Goal exists.
 
 Before completing the Goal, run `pipeline-goal-status --run-id ID
 --initial-fingerprint HASH --seal --goal-receipt ACTIVE_JSON`, using a freshly

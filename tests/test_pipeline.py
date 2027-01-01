@@ -2313,6 +2313,31 @@ class PipelineTests(unittest.TestCase):
         result = self.pipeline.bind_goal("labelled", run["initial_fingerprint"], ORDINARY, str(receipt))
         self.assertEqual(result["run_id"], "labelled")
 
+    def test_goal_receipt_accepts_sentence_period_without_accepting_hash_suffixes(self):
+        run = self.pipeline.begin("punctuation", "noon", [], [], [])
+        receipt = Path(self.goal_receipt("punctuation", run["initial_fingerprint"]))
+        data = json.loads(receipt.read_text())
+        prefix = f"Agent Learning baseline punctuation initial_fingerprint {run['initial_fingerprint']}"
+        for suffix in ("x", "-extra", ".extra", "..extra", "...extra", "_extra"):
+            data["goal"]["objective"] = prefix + suffix
+            receipt.write_text(json.dumps(data))
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "does not match"):
+                self.pipeline.bind_goal("punctuation", run["initial_fingerprint"], ORDINARY, str(receipt))
+        data["goal"]["objective"] = prefix + ". Process every independent note."
+        receipt.write_text(json.dumps(data))
+        result = self.pipeline.bind_goal("punctuation", run["initial_fingerprint"], ORDINARY, str(receipt))
+        self.assertEqual(result["run_id"], "punctuation")
+        args = self.app.build_parser().parse_args([
+            "pipeline-goal-bind", "--run-id", "punctuation", "--initial-fingerprint", run["initial_fingerprint"],
+            "--goal-thread-id", ORDINARY, "--goal-receipt", str(receipt),
+        ])
+        output = io.StringIO()
+        with patch.object(self.app, "load_config", return_value={}), \
+             patch.object(self.app, "learning_root", return_value=self.root), \
+             patch.object(self.app, "pipeline_store", return_value=self.pipeline), redirect_stdout(output):
+            self.app.command_pipeline(args)
+        self.assertEqual(json.loads(output.getvalue())["run_id"], "punctuation")
+
     def test_goal_receipt_rejects_identity_embedded_in_another_objective(self):
         run = self.pipeline.begin("embedded", "noon", [], [], [])
         receipt = Path(self.goal_receipt("embedded", run["initial_fingerprint"]))

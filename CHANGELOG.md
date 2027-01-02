@@ -6,6 +6,13 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.3.1] - 2027-01-02
+
+### Fixed
+
+- Align the noon prompt and consolidation skill references with bounded discovery
+  and private preparation output, preventing full inventory emission.
+
 ## [2.3.0] - 2027-01-02
 
 ### Added

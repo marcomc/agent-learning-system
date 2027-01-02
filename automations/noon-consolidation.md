@@ -1,13 +1,17 @@
 # Noon Agent Learning Consolidation
 
 Read `automations/consolidation.md` and the installed consolidation skill's
-`references/pipeline.md` before changing state. Follow that complete workflow
+`references/pipeline.md` before changing state. Verify the configured store identity and both queue
+directories before `pipeline-begin` or any command that can create them.
+Leave missing queues unresolved. Follow that complete workflow
 in the configured repository and shared project chat. Start new scheduled runs
 with `pipeline-begin --run-id ID --runner noon --goal-mode scheduled`; save the
 required `pipeline-goal-attempt` marker before creating a new native Goal.
 
-After starting the run, use `prepare-run` to inventory the full Needs Review
-queue, including when the inbox is empty. Check every note for actionable
+After starting the run, use the bounded discovery and checkpoint procedure in
+`automations/consolidation.md`, including when the inbox is empty. Capture any
+required `prepare-run` analysis in a private file and inspect only bounded
+relevant groups. Check every note for actionable
 evidence, explicit user decisions and related notes. Retain a separate outcome
 for each note. Recover unreadable sources where possible and continue with the
 readable notes.

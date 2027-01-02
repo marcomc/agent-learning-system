@@ -109,7 +109,12 @@ own decision and evidence. Reuse shared target and source checks within a cohort
 Consider inbox and review notes together when they address the same mechanism;
 the eight-note threshold does not limit grouping inbox notes.
 
-`prepare-run` bounds individual note reads. If `inventory_complete` is false,
+Use `prepare-batch --limit 4` for discovery. Capture `prepare-run` in a private
+file and inspect bounded groups rather than emitting the full result. Verify
+store identity and both queue directories before any command that can create
+them. If discovery fails on unreadable notes in existing queues, use readable
+groups as a fallback. Missing queues remain unresolved. If
+`inventory_complete` is false,
 retain `unavailable_sources` as unknown, retry them, and process independent
 readable cohorts. Never report the partial inventory as empty or complete. A run
 that began with unreadable inbox sources cannot finish `completed`; retry those

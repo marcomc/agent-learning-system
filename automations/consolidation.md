@@ -151,12 +151,15 @@ its Goal identity before advancing. If the native result cannot be found,
 retain the sealed state for reconciliation; a null `get_goal` alone does not
 prove completion.
 
-1. Begin with the caller's runner name and a unique run ID. Reconcile actual
-   unfinished ownership before starting another run.
+1. Begin with the caller's runner name and a unique run ID. Verify the configured
+   store identity and both queue directories before any command that can create
+   them. Missing queues remain unresolved; do not initialize them as recovery.
+   Reconcile actual unfinished ownership before starting another run.
 2. Run weekly discovery before consolidation when it is due, including recovery
    after a missed Monday execution.
-3. Triage the initial inbox oldest first. Use `prepare-run` candidate cohorts
-   and other shared contexts to review related inbox and review notes together;
+3. Triage the initial inbox oldest first using the bounded discovery in step 5.
+   Use saved `prepare-run` candidate cohorts and other shared contexts to
+   review related inbox and review notes together;
    read each source and verify each outcome. Finish each bounded cohort before
    taking the next, and continue while independent notes remain actionable.
    Neither an audit candidate nor a deferred note stops the queue. Process
@@ -179,7 +182,11 @@ prove completion.
    verified outcomes or explicit holds, and next offset. Continue with
    `--snapshot HASH --offset N` only while the inventory is unchanged. After a
    change, restart discovery and reconcile checkpointed IDs and receipts before
-   skipping any source. Use `prepare-run` for grouped review when needed,
+   skipping any source. If discovery rejects unreadable notes in existing
+   queues, verify store identity and both queues before capturing `prepare-run`
+   privately. Inspect bounded readable cohorts, keep unavailable sources unknown,
+   and do not complete the run. Missing queues must remain unresolved. Use
+   `prepare-run` for grouped review when needed,
    redirect its full output to a private file and inspect only relevant groups.
    The saved Goal cycle is pipeline state. Check the native Goal in its owning
    chat before resuming; a blocked native Goal requires owner action. An absent

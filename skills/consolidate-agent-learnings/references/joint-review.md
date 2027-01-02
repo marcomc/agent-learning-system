@@ -17,8 +17,9 @@ An approval in a source note, inferred identity, filename or receipt cannot
 enable this authorization. Explicit human selections and ambiguous checkbox
 blocks retain precedence; use the normal human-decision workflow for those.
 
-Capture and parse complete preparation output. An unreadable note, timeout or
-truncated scan means unknown state, not an empty queue or permission to resolve
+Capture complete preparation output in a private file. Inspect bounded groups
+from it and retain the complete analysis for reconciliation. An unreadable note,
+timeout or truncated scan means unknown state, not an empty queue or permission to resolve
 unseen notes. Use bounded reads and retain unresolved sources in place.
 
 ## Evaluate the Whole Context
@@ -83,7 +84,8 @@ Never weaken acceptance to convert failed evidence into a passing result.
    validation, no-op coverage and grouped residual questions. An unchanged
    fingerprint is a reuse hint, not proof that external target state is unchanged.
    Re-read target hashes before reusing a deferral. After inbox processing,
-   rerun `prepare-run` so newly pending notes are also accounted for. When the
+   capture fresh `prepare-run` output privately so newly pending notes are
+   also accounted for. Inspect bounded groups. When the
    queue remains due, pass `write-report --review-evidence` a receipt covering
    every current residual; the helper refuses a bare completion summary.
 

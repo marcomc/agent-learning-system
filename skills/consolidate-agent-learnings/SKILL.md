@@ -2,7 +2,7 @@
 name: consolidate-agent-learnings
 description: Consolidate Obsidian agent-learning notes by promoting strong reusable lessons into global AGENTS.md, relevant review skills, the touched project AGENTS.md, and agent templates while archiving processed notes.
 metadata:
-  agent-learning-system-version: "2.3.0"
+  agent-learning-system-version: "2.3.1"
 ---
 
 <!-- MARCOMC-SKILL: owner="MarcoMC <marco@marcomc.com>"; repository="marcomc/skills"; provenance="original" -->
@@ -36,8 +36,13 @@ Use its `scripts/agent_learning.py`; consult command `--help` for syntax.
 
 ## Process
 
-1. Run `init-store`, then `prepare-run` and inspect the complete result. Recover
-   `pending_finalizations` with `recover-finalizations`, then prepare again;
+1. Verify the configured store identity and both queues before commands that
+   can create directories. Use `init-store` only for authorized initialization.
+   Use `prepare-batch --limit 4` for bounded discovery.
+   Capture `prepare-run` in a private file for complete analysis and inspect only
+   relevant bounded groups. Follow the checkpoint rules in the shared workflow
+   for scheduled runs. Recover `pending_finalizations` with
+   `recover-finalizations`, then prepare again;
    unknown/edited transactions remain errors. Read-only audit/notification paths
    do not recover notes or mutate them.
 2. Read each source and compare current evidence and coverage. For already-applied
@@ -52,7 +57,8 @@ Use its `scripts/agent_learning.py`; consult command `--help` for syntax.
    use [joint-review.md](references/joint-review.md) when `review_analysis.group_review_due` is true or complementary evidence is
    discovered. That contract owns configured delegated
    authority, per-note receipts, target-overlap checks and residual questions.
-   Rerun `prepare-run` after inbox processing so new review notes are included.
+   Capture fresh `prepare-run` analysis after inbox processing so new review
+   notes are included. Inspect bounded groups from the private file.
 4. Use global policy only for truly general behavior; otherwise route the
    smallest prevention change to the relevant skill, project instructions or
    reviewed template. Edit and validate owning

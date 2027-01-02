@@ -12,11 +12,13 @@ from pathlib import Path
 from learning_coherence import historical_review_evidence, proposal_hash, verify_coherence
 
 
+ROUTING_SCHEMES = {"atom", "global", "needs-review", "project-local", "skill", "skill-detection", "skill-prevention"}
+
+
 def concrete_routing_target_path(value: str, *, base: Path | None = None) -> Path | None:
     """Resolve file targets; logical schemes accept only extensionless leaf labels."""
-    schemes = {"atom", "global", "needs-review", "project-local", "skill", "skill-detection", "skill-prevention"}
     scheme, separator, target = value.partition(":")
-    if separator and scheme in schemes:
+    if separator and scheme in ROUTING_SCHEMES:
         if (target and "/" not in target and "\\" not in target
                 and not target.startswith((".", "~")) and not Path(target).suffix):
             return None

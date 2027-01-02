@@ -6,6 +6,13 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.2.4] - 2027-01-02
+
+### Fixed
+
+- Support reviewed, archive-bound resolution of historical skill names while
+  retaining original routing and verifying the owning skill and its copies.
+
 ## [2.2.3] - 2027-01-02
 
 ### Fixed

@@ -169,6 +169,48 @@ class IntegrationTests(unittest.TestCase):
     def record(self):
         return self.command("integration-record", "--manifest", str(self.manifest_path))[0]
 
+    def test_archived_skill_label_requires_exact_source_and_note_binding(self):
+        skill = self.source / "SKILL.md"
+        content = "---\nname: example\n---\n\n# Example\n\nPreserve lock ownership.\n"
+        skill.write_text(content)
+        (self.copy / "SKILL.md").write_text(content)
+        self.before.write_text(content)
+        self.manifest["files"][0].update(self.app.snapshot(str(skill)))
+        state = self.app.load_state(self.root)
+        entry = state["processed"]["note-1"]
+        entry.update(scope="skill-detection", detection_targets=["example"],
+                     archive_sha256=self.app.snapshot(str(self.note))["sha256"])
+        self.app.save_state(self.root, state)
+        label = {"note_id": "note-1", "field": "detection_targets", "original": "example",
+                 "source": str(skill.resolve()), "archive": self.app.snapshot(str(self.note))}
+        self.manifest["skill_target_labels"] = [label]
+        self.assertEqual(self.record(), 0)
+        self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 0)
+        state = self.app.load_state(self.root)
+        self.assertEqual(state["processed"]["note-1"]["detection_targets"], ["example"])
+        for extra in ("skill-detection:other", "skill-detection:other_skill", "skill:Other Skill"):
+            state["processed"]["note-1"]["detection_targets"] = ["example", extra]
+            self.app.save_state(self.root, state)
+            self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 1)
+            self.assertEqual(self.record(), 2)
+        state["processed"]["note-1"]["detection_targets"] = ["different"]
+        self.app.save_state(self.root, state)
+        self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 1)
+
+    def test_skill_label_rejects_unrelated_or_stale_evidence(self):
+        import learning_integration
+        skill = self.source / "SKILL.md"
+        skill.write_text("---\nname: example\n---\n\nPreserve lock ownership.\n")
+        files = {str(skill.resolve()): self.app.snapshot(str(skill))["sha256"]}
+        label = {"note_id": "note-1", "field": "detection_targets", "original": "example",
+                 "source": str(skill.resolve()), "archive": self.app.snapshot(str(self.note))}
+        for change in ({"original": "other"}, {"field": "unknown"},
+                       {"archive": {"path": str(self.note), "sha256": "0" * 64}},
+                       {"source": str((self.copy / "SKILL.md").resolve())}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                learning_integration.verify_skill_target_labels(
+                    {**self.manifest, "skill_target_labels": [{**label, **change}]}, files)
+
     def test_real_payload_drift_blocks_recording_and_reopens_verified_result(self):
         self.assertEqual(self.record(), 0)
         self.assertEqual(self.command("integration-audit", "--note-id", "note-1", "--require-verified")[0], 0)

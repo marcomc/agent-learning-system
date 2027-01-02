@@ -142,6 +142,11 @@ Resolve scoped newly discovered drift during consolidation. Technical work stays
 with the agent; genuine choices and installation conflicts retain explicit
 pending dispositions and next actions.
 
+Historical run audits exclude a source processed by a later run only when the
+earlier partial run recorded the exact source as unassessed and the later
+outcome retains its original hash, explicit run membership and later timestamp.
+Superseded or unattributed outcomes remain reconciliation errors.
+
 Finish scheduled consolidation with `pipeline-finish --require-integration`.
 `AGENT_LEARNING_REQUIRE_INTEGRATION=1` also enforces this gate when the flag is
 omitted and revalidates the completed cycle before release preparation.

@@ -6,6 +6,13 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.2.5] - 2027-01-02
+
+### Fixed
+
+- Preserve exact historical run attribution when a later run processes a source
+  explicitly left unassessed by an earlier partial run.
+
 ## [2.2.4] - 2027-01-02
 
 ### Fixed

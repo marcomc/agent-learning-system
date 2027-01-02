@@ -260,6 +260,30 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.command("integration-audit", "--run-id", "current-run", "--require-verified")[0], 1)
         self.assertEqual(self.command("integration-audit", "--run-id", "missing", "--require-verified")[0], 2)
 
+    def test_later_run_does_not_claim_a_partial_runs_unassessed_source(self):
+        source = {"id": "later-note", "path": "/store/inbox/note.md", "sha256": "a" * 64}
+        run = {"id": "first-run", "integration_scope_version": 1, "status": "partial",
+               "initial_inbox": [source], "finished_at": "2027-01-02T01:00:00+00:00",
+               "initial_assessment": {"known": True, "unassessed": [source]}}
+        from learning_pipeline import fingerprint
+        run["initial_fingerprint"] = fingerprint({"inbox": [source], "unavailable": []})
+        entry = {"status": "processed", "consolidation_run": "later-run",
+                 "consolidation_runs": ["later-run"], "processed_at": "2027-01-02T02:00:00+00:00",
+                 "source_lineage": [{"path": source["path"], "sha256": source["sha256"]}]}
+        self.assertEqual(self.app.run_processed_entries({"processed": {"later-note": entry}}, run), [])
+        for change in ({"source_lineage": []}, {"consolidation_runs": []},
+                       {"processed_at": "2027-01-02T00:59:00+00:00"},
+                       {"consolidation_runs": ["first-run", "later-run"]}):
+            with self.subTest(change=change), self.assertRaises(self.app.ConfigError):
+                self.app.run_processed_entries({"processed": {"later-note": {**entry, **change}}}, run)
+        with self.assertRaises(self.app.ConfigError):
+            self.app.run_processed_entries({"processed": {"later-note": entry}},
+                                           {**run, "initial_assessment": {"known": True, "unassessed": []}})
+        for fingerprint_value in (None, "0" * 64):
+            with self.subTest(fingerprint=fingerprint_value), self.assertRaises(self.app.ConfigError):
+                self.app.run_processed_entries({"processed": {"later-note": entry}},
+                                               {**run, "initial_fingerprint": fingerprint_value})
+
     def test_run_scope_uses_baseline_and_explicit_membership_not_time(self):
         run = {"id": "run-a", "integration_scope_version": 1,
                "initial_inbox": [{"id": "baseline"}], "started_at": "2026-11-10T12:00:00.900000+01:00"}

@@ -3096,11 +3096,37 @@ def verify_manifest_bounded(manifest: dict, *, proposal: bool = False, audit: bo
         raise ConfigError("Unable to start integration verification; retry.") from exc
 
 
+def later_run_owns_unassessed_source(run: dict, initial: dict, entry: dict) -> bool:
+    """Recognize a later outcome only when the partial run retained its unassessed source."""
+    assessment = run.get("initial_assessment", {})
+    inbox, unavailable = run.get("initial_inbox"), run.get("initial_unavailable", [])
+    if (run.get("status") not in {"partial", "failed"} or not isinstance(assessment, dict)
+            or not isinstance(inbox, list) or not isinstance(unavailable, list)
+            or run.get("initial_fingerprint") != fingerprint({"inbox": inbox, "unavailable": unavailable})
+            or assessment.get("known") is not True
+            or not isinstance(assessment.get("unassessed"), list)
+            or initial not in assessment.get("unassessed", [])):
+        return False
+    owner = entry.get("consolidation_run")
+    if not isinstance(owner, str) or owner == run.get("id") or owner not in entry.get("consolidation_runs", []):
+        return False
+    source = {"path": initial.get("path"), "sha256": initial.get("sha256")}
+    lineage = entry.get("source_lineage", [])
+    if not source["path"] or not source["sha256"] or not isinstance(lineage, list) or source not in lineage:
+        return False
+    try:
+        finished = datetime.fromisoformat(run["finished_at"])
+        processed = datetime.fromisoformat(entry["processed_at"])
+        return finished.utcoffset() is not None and processed.utcoffset() is not None and processed > finished
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def run_processed_entries(state: dict, run: dict) -> list[tuple[str, dict]]:
     initial = run.get("initial_inbox")
     if run.get("integration_scope_version") != 1 or not isinstance(initial, list) or not run.get("id"):
         raise ConfigError("Legacy run lacks exact integration attribution; audit explicit note IDs or all history.")
-    ids = {item["id"] for item in initial}
+    sources = {item["id"]: item for item in initial}
     selected = []
     for note_id, entry in state.get("processed", {}).items():
         memberships = entry.get("consolidation_runs", [])
@@ -3111,7 +3137,9 @@ def run_processed_entries(state: dict, run: dict) -> list[tuple[str, dict]]:
             raise ConfigError("A prior run outcome was superseded; reconcile its original evidence before auditing.")
         if entry.get("status") != "processed":
             continue
-        if note_id in ids and not belongs:
+        if note_id in sources and not belongs:
+            if later_run_owns_unassessed_source(run, sources[note_id], entry):
+                continue
             raise ConfigError("Initial source outcome lacks exact run attribution; reconcile before auditing.")
         if belongs:
             selected.append((note_id, entry))

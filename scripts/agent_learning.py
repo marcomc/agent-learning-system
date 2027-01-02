@@ -986,6 +986,49 @@ def command_prepare_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_prepare_batch(args: argparse.Namespace) -> int:
+    """Return a bounded, reproducible page of the current inventory."""
+    config = load_config(args.config)
+    root = learning_root(config)
+    if not 1 <= args.limit <= 8 or args.offset < 0:
+        raise ConfigError("Batch limit must be 1..8 and offset must be nonnegative.")
+    if args.offset and not args.snapshot:
+        raise ConfigError("A continuation requires the original snapshot fingerprint.")
+    with state_update_lock(root):
+        queues = []
+        for name in ("inbox", "needs-review"):
+            directory = root / name
+            if directory.is_symlink() or not directory.is_dir() or directory.resolve().parent != root.resolve():
+                raise ConfigError("Learning queue is missing or outside the configured store.")
+            try:
+                queues.append(sorted(p for p in directory.iterdir() if p.name.endswith(".md")))
+            except OSError as exc:
+                raise ConfigError("Learning queue is unavailable; retry before paging.") from exc
+        inbox, missing_inbox = bounded_note_inventory(root, queues[0], timeout=10)
+        review, missing_review = bounded_note_inventory(root, queues[1], timeout=10)
+        if missing_inbox or missing_review:
+            raise ConfigError("Inventory is incomplete; retry before paging.")
+        rows = [(queue, note) for queue, notes in (("inbox", inbox), ("needs-review", review)) for note in notes]
+        rows.sort(key=lambda row: (row[1].get("created_at", ""), row[1]["id"], row[0]))
+        if len({note["id"] for _, note in rows}) != len(rows):
+            raise ConfigError("Duplicate note IDs require reconciliation.")
+        digest = fingerprint([(queue, n["id"], n["path"], n["sha256"]) for queue, n in rows])
+        if args.snapshot and args.snapshot != digest:
+            raise ConfigError("Inventory changed; restart at offset 0 and reconcile previous checkpoints.")
+        if args.offset > len(rows):
+            raise ConfigError("Batch offset exceeds the inventory.")
+        end = min(args.offset + args.limit, len(rows))
+        page = [{"queue": queue, **{k: n.get(k) for k in ("id", "path", "sha256", "created_at", "project_path")}}
+                for queue, n in rows[args.offset:end]]
+    saved = pipeline_store(root).status()
+    print(json.dumps({"snapshot": digest, "total": len(rows), "offset": args.offset,
+                      "next_offset": end if end < len(rows) else None, "notes": page,
+                      "saved_goal_cycle": (saved.get("goal_cycle") or {}).get("status"),
+                      "running_pipelines": sum(r.get("status") == "running" for r in saved["runs"].values()),
+                      "native_goal_status": "unknown"}, indent=2))
+    return 0
+
+
 def load_state(root: Path, *, deadline: float | None = None) -> dict[str, Any]:
     state_path = root / "state" / "processed.json"
     try:
@@ -3632,6 +3675,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     prepare = sub.add_parser("prepare-run")
     prepare.set_defaults(func=command_prepare_run)
+    batch = sub.add_parser("prepare-batch", help="Read a bounded page of the current learning inventory")
+    batch.add_argument("--limit", type=int, default=4)
+    batch.add_argument("--offset", type=int, default=0)
+    batch.add_argument("--snapshot")
+    batch.set_defaults(func=command_prepare_batch)
 
     finalize = sub.add_parser("finalize-note")
     finalize.add_argument("--file", required=True)

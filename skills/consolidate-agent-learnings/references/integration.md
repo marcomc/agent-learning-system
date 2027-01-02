@@ -116,6 +116,26 @@ updates the state index. It does not copy files or approve drafts. Audit rereads
 receipt hashes, current source files, complete skill trees and generated
 consumers; drift makes the result pending even if the index says verified.
 
+For an archived note with a historical skill name in its recorded routing, an
+explicit `skill_target_labels` entry can bind that exact label to its owning
+skill. Include the skill source and every installed copy in `skills`, the
+source `SKILL.md` in `files`, and the usual semantic review. Bind the archived
+note without changing its original routing.
+
+```json
+{
+  "note_id": "NOTE_ID",
+  "field": "detection_targets",
+  "original": "example-skill",
+  "source": "/owning-repository/skills/example-skill/SKILL.md",
+  "archive": {"path": "/learning-store/processed/note.md", "sha256": "SHA256"}
+}
+```
+
+The label must match the declared skill name and the note's skill scope.
+Concrete file paths cannot use this mapping. Missing coverage, changed archive
+bytes or a different recorded label remain pending.
+
 Run `integration-audit` without note filters for historical traceability debt;
 missing historical receipts are unknown, not proof that rules are absent.
 Resolve scoped newly discovered drift during consolidation. Technical work stays

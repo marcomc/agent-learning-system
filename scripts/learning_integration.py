@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -30,6 +31,69 @@ def concrete_routing_target_path(value: str, *, base: Path | None = None) -> Pat
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_skill_target_labels(manifest: dict, files: dict[str, str]) -> None:
+    """Validate explicit archived skill-name resolutions against owning skill sources."""
+    labels = manifest.get("skill_target_labels", [])
+    if not isinstance(labels, list) or len(labels) > 128:
+        raise ValueError("Skill target labels must be a bounded list.")
+    sources = {str(Path(item["source"]).expanduser().resolve()) for item in manifest.get("skills", [])}
+    seen = set()
+    for item in labels:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid skill target label.")
+        note_id, field, original = item.get("note_id"), item.get("field"), item.get("original")
+        if not all(isinstance(value, str) and value for value in (note_id, field, original, item.get("source"))):
+            raise ValueError("Skill target labels require explicit note, field, original and source.")
+        source = Path(item.get("source", "")).expanduser()
+        archive = item.get("archive", {})
+        if not isinstance(archive, dict):
+            raise ValueError("Skill target label needs an archived note reference.")
+        archived = Path(archive.get("path", "")).expanduser()
+        if (note_id not in manifest["note_ids"] or field not in ("prevention_targets", "detection_targets")
+                or not source.is_absolute() or source.name != "SKILL.md"
+                or source != source.resolve()
+                or str(source.parent.resolve()) not in sources or str(source.resolve()) not in files
+                or not archived.is_absolute() or not archived.is_file() or digest(archived) != archive.get("sha256")):
+            raise ValueError("Skill target label needs a covered owning skill and current archived note.")
+        name = source.parent.name
+        prefix = "skill-prevention:" if field == "prevention_targets" else "skill-detection:"
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name)
+                or original not in (name, "skill:" + name, prefix + name)
+                or (note_id, field, original) in seen):
+            raise ValueError("Skill target label must match the exact owning skill name.")
+        header = source.read_text().split("---", 2)
+        if len(header) != 3 or not re.search(r"(?m)^name:[ \t]*" + re.escape(name) + r"[ \t]*$", header[1]):
+            raise ValueError("Skill target label does not match the skill's declared name.")
+        seen.add((note_id, field, original))
+
+
+def bind_skill_target_labels(manifest: dict, note_id: str, entry: dict) -> dict[tuple[str, str], Path]:
+    """Bind verified label mappings to the exact archived index entry and routing."""
+    result = {}
+    for item in manifest.get("skill_target_labels", []):
+        if item["note_id"] != note_id:
+            continue
+        field, original, archive = item["field"], item["original"], item["archive"]
+        if (original not in entry.get(field, [])
+                or Path(archive["path"]).resolve() != Path(entry.get("path", "")).resolve()
+                or archive["sha256"] != entry.get("archive_sha256")
+                or entry.get("scope") != ("skill-prevention" if field == "prevention_targets" else "skill-detection")):
+            raise ValueError("Skill target label no longer matches the archived note routing.")
+        result[(field, original)] = Path(item["source"]).resolve()
+    if result:
+        for field in ("prevention_targets", "detection_targets"):
+            for raw in entry.get(field, []):
+                if (field, raw) in result:
+                    continue
+                scheme, separator, _ = raw.partition(":")
+                skill_scheme = separator and scheme in {"skill", "skill-prevention", "skill-detection"}
+                bare_label = re.fullmatch(r"[a-z0-9][a-z0-9-]*", raw)
+                target = concrete_routing_target_path(raw)
+                if ((skill_scheme or bare_label) and (target is None or not target.is_file())):
+                    raise ValueError("Every archived skill label requires an explicit owning source.")
+    return result
 
 
 def verify_relocations(manifest: dict, covered_files: dict[str, str], *,
@@ -516,6 +580,8 @@ def verify_distribution(manifest: dict, *, deadline: float | None = None,
             raise ValueError("Template promotion requires consumer verification or explicit global projections.")
         if any(str(Path(p).expanduser().resolve()) not in fingerprints for p in manifest["global_projections"]):
             raise ValueError("Global projections require current file coverage.")
+    if "skill_target_labels" in manifest:
+        verify_skill_target_labels(manifest, fingerprints)
     result = {"files": fingerprints, "skills": payloads, "generated": generated}
     if "relocations" in manifest:
         covered = {**fingerprints, **generated}

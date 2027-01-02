@@ -30,7 +30,7 @@ from typing import Any
 # Support direct CLI execution and file-based imports used by the test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from learning_pipeline import Pipeline, RULE_PARSER_VERSION, chat_url, check_sealed_file, current_audit_sources, current_refs, fingerprint, read_store_state, release_assessment_skeleton, snapshot
-from learning_integration import ROUTING_SCHEMES, concrete_routing_target_path
+from learning_integration import ROUTING_SCHEMES, bind_skill_target_labels, concrete_routing_target_path
 
 try:
     import fcntl
@@ -3015,7 +3015,8 @@ def integration_problem(entry: dict, note_id: str, cache: dict | None = None, *,
                       "[covered.update(str(Path(root)/name) for name in payload) "
                       "for root,payload in v['skills'].items()]; "
                       "print(json.dumps({'manifest': {'note_ids': r['manifest']['note_ids'], "
-                      "'relocations': r['manifest'].get('relocations',[])}, "
+                      "'relocations': r['manifest'].get('relocations',[]), "
+                      "'skill_target_labels': r['manifest'].get('skill_target_labels',[])}, "
                       "'coverage': sorted(covered), 'relocations': v.get('relocations',{})}))")
             try:
                 result = subprocess.run([sys.executable, "-c", worker], cwd=str(Path(__file__).resolve().parent),
@@ -3029,14 +3030,18 @@ def integration_problem(entry: dict, note_id: str, cache: dict | None = None, *,
             receipt = json.loads(result.stdout)
             if cache is not None:
                 cache[key] = receipt
+        # A note-specific binding failure must not invalidate other notes in the receipt.
+        key = ""
         if note_id not in receipt["manifest"]["note_ids"]:
             return "Integration receipt does not cover this note."
         relocated = receipt.get("relocations", {}).get(note_id, {})
+        labels = bind_skill_target_labels(receipt["manifest"], note_id, entry)
         semantic_group = any(item.get("schema_version") in (2, 3)
                              for item in receipt["manifest"].get("relocations", []))
-        if relocated or semantic_group:
-            recorded = {str(target) for raw in entry.get("prevention_targets", []) + entry.get("detection_targets", [])
-                        if (target := concrete_routing_target_path(raw)) is not None}
+        if relocated or semantic_group or labels:
+            recorded = {str(target) for field in ("prevention_targets", "detection_targets")
+                        for raw in entry.get(field, [])
+                        if (target := labels.get((field, raw)) or concrete_routing_target_path(raw)) is not None}
             covered = set(receipt.get("coverage", []))
             if (not set(relocated).issubset(recorded)
                     or any(path not in covered and relocated.get(path) not in covered for path in recorded)):
@@ -3484,15 +3489,18 @@ def command_integration(args: argparse.Namespace) -> int:
                 covered_files.update(str(Path(skill_root) / name) for name in payload)
             for note_id, entry in zip(manifest["note_ids"], entries):
                 relocated = verified.get("relocations", {}).get(note_id, {})
-                recorded = {str(target) for raw in entry.get("prevention_targets", []) + entry.get("detection_targets", [])
-                            if (target := concrete_routing_target_path(raw)) is not None}
+                labels = bind_skill_target_labels(manifest, note_id, entry)
+                recorded = {str(target) for field in ("prevention_targets", "detection_targets")
+                            for raw in entry.get(field, [])
+                            if (target := labels.get((field, raw)) or concrete_routing_target_path(raw)) is not None}
                 if not set(relocated).issubset(recorded):
                     raise ConfigError("Relocation must refer to a recorded concrete target.")
-                for raw in entry.get("prevention_targets", []) + entry.get("detection_targets", []):
-                    target = concrete_routing_target_path(raw)
-                    if (target is not None and str(target) not in covered_files
-                            and relocated.get(str(target)) not in covered_files):
-                        raise ConfigError(f"Integration omitted a recorded concrete target: {raw}")
+                for field in ("prevention_targets", "detection_targets"):
+                    for raw in entry.get(field, []):
+                        target = labels.get((field, raw)) or concrete_routing_target_path(raw)
+                        if (target is not None and str(target) not in covered_files
+                                and relocated.get(str(target)) not in covered_files):
+                            raise ConfigError(f"Integration omitted a recorded concrete target: {raw}")
             if any(e.get("template_upstream_status") in {"draft-created", "deferred"} for e in entries):
                 if manifest.get("template_status") != "promoted":
                     raise ConfigError("Resolve the template handoff before recording complete integration.")

@@ -171,7 +171,20 @@ prove completion.
    Write digest-facing titles, questions, options and run summaries in the
    configured language. Group related choices. Honor explicit chat answers
    with saved evidence; an unanswered question remains pending.
-5. Verify changed targets once, validate files, finalize notes and save the
+5. Use `prepare-batch --limit 4` for bounded source discovery. Read only the
+   selected sources and their relevant evidence in each turn. Limit tool output
+   to relevant fields and bounded excerpts. Redirect full status and inventory
+   output to private files before inspecting a small summary. Save a checkpoint
+   under reports with the run ID, inventory fingerprint, source IDs and hashes,
+   verified outcomes or explicit holds, and next offset. Continue with
+   `--snapshot HASH --offset N` only while the inventory is unchanged. After a
+   change, restart discovery and reconcile checkpointed IDs and receipts before
+   skipping any source. Use `prepare-run` for grouped review when needed,
+   redirect its full output to a private file and inspect only relevant groups.
+   The saved Goal cycle is pipeline state. Check the native Goal in its owning
+   chat before resuming; a blocked native Goal requires owner action. An absent
+   dispatch record does not establish a missed or delayed scheduler event.
+6. Verify changed targets once, validate files, finalize notes and save the
    report. Pass `--run-id ID` to each `finalize-note` so the integration audit
    can identify every note processed by this run. Recheck the initial inventory
    before finishing. For every unresolved
@@ -197,7 +210,7 @@ prove completion.
    unchanged holds separately, and identify the oldest remaining note.
    Lead the chat summary with what changed. If only unchanged holds remain,
    use one brief per-run status and suppress the repeat user alert.
-6. Follow the consolidation skill's `references/integration.md`: reconcile
+7. Follow the consolidation skill's `references/integration.md`: reconcile
    owning sources and complete installed copies, review pending template
    handoffs, refresh affected generated consumers and record current integration
    receipts. Before editing a shared target, identify existing verified

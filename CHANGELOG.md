@@ -6,6 +6,17 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.3.0] - 2027-01-02
+
+### Added
+
+- Add bounded inventory pages with fingerprint validation for checkpointed consolidation.
+
+### Changed
+
+- Distinguish the saved pipeline cycle from the native Goal and document recovery
+  when the inventory changes between pages.
+
 ## [2.2.5] - 2027-01-02
 
 ### Fixed

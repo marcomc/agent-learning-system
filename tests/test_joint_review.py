@@ -114,6 +114,26 @@ class JointReviewTests(unittest.TestCase):
         self.assertEqual(note.read_bytes(), before)
         self.assertNotIn(note.stem, module.load_state(self.root)["processed"])
 
+    def test_prepare_batch_rejects_missing_queue(self) -> None:
+        (self.root / "inbox").rmdir()
+        self.assertEqual(self.run_helper("prepare-batch", check=False).returncode, 2)
+
+    def test_prepare_batch_is_bounded_stable_and_rejects_changed_inventory(self) -> None:
+        for number in range(6):
+            self.note(f"batch-{number}")
+        first = json.loads(self.run_helper("prepare-batch", "--limit", "2").stdout)
+        again = json.loads(self.run_helper("prepare-batch", "--limit", "2").stdout)
+        self.assertEqual(first, again)
+        self.assertEqual(len(first["notes"]), 2)
+        self.assertEqual(first["native_goal_status"], "unknown")
+        second = json.loads(self.run_helper("prepare-batch", "--limit", "2", "--offset", "2",
+                                            "--snapshot", first["snapshot"]).stdout)
+        self.assertNotEqual(first["notes"], second["notes"])
+        self.note("new-arrival")
+        self.assertEqual(self.run_helper("prepare-batch", "--offset", "2", "--snapshot",
+                                         first["snapshot"], check=False).returncode, 2)
+        self.assertEqual(self.run_helper("prepare-batch", "--limit", "9", check=False).returncode, 2)
+
     def test_threshold_boundary_and_human_precedence(self) -> None:
         self.config.write_text(f'AGENT_LEARNING_DIR="{self.base}"\nAGENT_LEARNING_AUTONOMOUS_REVIEW="1"\n')
         for number in range(7):

@@ -14,17 +14,18 @@ none are readable, do not create a run or Goal: report the storage blocker and
 retry on the next heartbeat. Do not treat those files as an empty inbox.
 If a prior cycle is active but its Goal is missing, replaced, or already complete,
 preserve its state and report the conflict; do not manufacture a matching Goal.
-For a scheduler heartbeat, use the Codex app `read_thread` tool on the current
-thread with `turnLimit: 1`, `includeOutputs: true` and enough output capacity to
-retain the complete heartbeat. Save an unmodified capture under the learning
-store's `reports/`: schema `app-thread-event-v1`, `thread` from `thread.id`,
-`turn`, `status` and `startedAt` from the current turn, and `event` as its single
-untruncated `codex_app.automation_update` function-call output. Capture it
-directly from the tool result; do not reconstruct or invent an event. A stored
-event alone is an agent attestation, not proof of the current turn. Start the
-run as `unknown`, then in a separate tool call read the current turn again and
-include its completed `commandExecution` item matching the run's persisted
-`start_tool_call_id` as `command`. Save the resulting capture and call
+For a scheduler heartbeat, start the run as `unknown`. Use the Codex app
+`read_thread` tool on the configured thread with `includeOutputs: true`, enough
+turns to include the start, and enough output capacity for the complete event.
+Save a capture under the learning store's `reports/` with schema
+`app-thread-event-v2`, `thread` from `thread.id`, and `turn`, `status`,
+`startedAt` and `completedAt` from the same turn. Copy its untruncated
+`agent.automation_run` function-call output as `event` and its completed
+`commandExecution` item for the exact `pipeline-begin` as `command`, including
+the original command text. Copy these fields directly from the app result.
+Never reconstruct or invent an event. The desktop shell may lack a tool-call
+ID, so the verifier can recover the ID from the matching command. Save the
+resulting capture and call
 `pipeline-dispatch-bind --run-id ID --dispatch-evidence PATH`. The pipeline
 correlates the heartbeat and this exact start command. This is an agent-attested
 historical correlation, not authenticated proof; its saved path and hash allow

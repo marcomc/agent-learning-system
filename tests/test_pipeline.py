@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -1746,6 +1747,42 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(run["runner"], "unknown")
         self.assertEqual(run["dispatch_status"], "attested")
         self.assertEqual(run["dispatch"]["runner"], "noon")
+
+    def test_native_dispatch_recovers_start_identity_from_exact_app_command(self):
+        now = datetime.now().astimezone()
+        start = "exec-11111111-1111-1111-1111-111111111111"
+        script = ("python3 scripts/agent_learning.py pipeline-begin --run-id native-run "
+                  "--runner midnight --goal-mode scheduled > /tmp/start.json && echo done")
+        command = {"type": "commandExecution", "id": start, "status": "completed", "exitCode": 0,
+                   "command": "/bin/zsh -lc " + shlex.quote(script)}
+        event = {"type": "functionCallOutput", "namespace": "agent", "name": "automation_run",
+                 "id": "33333333-3333-3333-3333-333333333333",
+                 "output": {"truncated": False, "text": (
+                     "<heartbeat><automation_id>agent-learning-midnight-consolidation</automation_id>"
+                     f"<current_time_iso>{now.isoformat()}</current_time_iso></heartbeat>")}}
+        capture = {"schema": "app-thread-event-v2", "thread": ORDINARY, "turn": RELEASE,
+                   "status": "completed", "startedAt": int(now.timestamp()),
+                   "completedAt": int(now.timestamp()) + 1, "event": event, "command": command}
+        evidence = self.root / "reports" / "native-dispatch.json"
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": ORDINARY, "CODEX_TOOL_CALL_ID": ""}):
+            run = self.pipeline.begin("native-run", "midnight", [], [], [], goal_mode="scheduled")
+            self.assertNotIn("start_tool_call_id", run)
+            for change in (
+                {"event": {**event, "namespace": "codex_app"}},
+                {"event": {**event, "id": "fco_fake"}},
+                {"command": {**command, "command": command["command"].replace("native-run", "other-run")}},
+                {"command": {**command, "exitCode": 1}},
+                {"completedAt": int(now.timestamp()) - 1},
+            ):
+                evidence.write_text(json.dumps({**capture, **change}))
+                with self.assertRaises(ValueError):
+                    self.pipeline.bind_dispatch("native-run", str(evidence))
+            evidence.write_text(json.dumps(capture))
+            bound = self.pipeline.bind_dispatch("native-run", str(evidence))
+            self.assertEqual(bound["runner"], "midnight")
+            self.assertEqual(bound["dispatch"]["start_tool_call_id"], start)
+            self.assertEqual(self.pipeline.status()["runs"]["native-run"]["start_tool_call_id"], start)
+            self.assertEqual(self.pipeline.bind_dispatch("native-run", str(evidence)), bound)
 
     def test_dispatch_bind_correlates_heartbeat_with_exact_start_command(self):
         now = datetime.now().astimezone()

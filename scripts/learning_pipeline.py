@@ -8,6 +8,7 @@ import html
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -54,20 +55,33 @@ def run_notification_revision(run: dict[str, Any]) -> str:
     return fingerprint({key: run.get(key) for key in fields})
 
 
-def captured_heartbeat(raw: bytes, expected_thread: str, now: datetime) -> dict[str, Any]:
+def captured_heartbeat(raw: bytes, expected_thread: str, now: datetime,
+                       allow_completed: bool = False) -> dict[str, Any]:
     """Extract a bounded app-tool capture; this is an attestation, not a signature."""
     capture = json.loads(raw)
-    if (not isinstance(capture, dict) or capture.get("schema") != "app-thread-event-v1"
+    if (not isinstance(capture, dict) or capture.get("schema") not in ("app-thread-event-v1", "app-thread-event-v2")
             or not THREAD.fullmatch(expected_thread) or capture.get("thread") != expected_thread
-            or capture.get("status") != "inProgress" or not THREAD.fullmatch(str(capture.get("turn", "")))
+            or not THREAD.fullmatch(str(capture.get("turn", "")))
             or type(capture.get("startedAt")) is not int):
         raise ValueError("Invalid current thread capture.")
+    native = capture["schema"] == "app-thread-event-v2"
+    if capture.get("status") != "inProgress":
+        end = capture.get("completedAt")
+        if (not native or not allow_completed or capture.get("status") != "completed"
+                or type(end) is not int or end < capture["startedAt"] or end > now.timestamp() + 60):
+            raise ValueError("Invalid current thread capture.")
     item = capture.get("event")
     if (not isinstance(item, dict) or item.get("type") != "functionCallOutput"
-            or item.get("namespace") != "codex_app" or item.get("name") != "automation_update"
-            or not isinstance(item.get("id"), str) or not item["id"].startswith("fco_")
+            or not isinstance(item.get("id"), str)
             or not isinstance(item.get("output"), dict) or item["output"].get("truncated") is not False):
         raise ValueError("Invalid or truncated app heartbeat.")
+    if native:
+        if (item.get("namespace") != "agent" or item.get("name") != "automation_run"
+                or not THREAD.fullmatch(item["id"])):
+            raise ValueError("Invalid native automation event.")
+    elif (item.get("namespace") != "codex_app" or item.get("name") != "automation_update"
+          or not item["id"].startswith("fco_")):
+        raise ValueError("Invalid legacy app heartbeat.")
     text = item["output"].get("text")
     if not isinstance(text, str):
         raise ValueError("Missing app heartbeat text.")
@@ -82,6 +96,21 @@ def captured_heartbeat(raw: bytes, expected_thread: str, now: datetime) -> dict[
         raise ValueError("Stale or inconsistent app heartbeat.")
     return {"runner": HEARTBEAT_RUNNERS[match.group(1)], "automation_id": match.group(1),
             "thread_id": expected_thread, "turn_id": capture["turn"], "event_id": item["id"]}
+
+
+def native_start_command_matches(command: str, run_id: str, runner: str) -> bool:
+    """Recognize the start command before any output redirection or success chain."""
+    try:
+        outer = shlex.split(command)
+    except ValueError:
+        return False
+    if len(outer) != 3 or Path(outer[0]).name not in ("zsh", "bash", "sh") or outer[1] != "-lc":
+        return False
+    first = outer[2].split("&&", 1)[0].strip()
+    pattern = (r"python3[ \t]+scripts/agent_learning\.py[ \t]+pipeline-begin[ \t]+--run-id[ \t]+"
+               + re.escape(run_id) + r"[ \t]+--runner[ \t]+" + re.escape(runner)
+               + r"[ \t]+--goal-mode[ \t]+scheduled(?:[ \t]*>[ \t]*/[A-Za-z0-9_./-]+)?")
+    return re.fullmatch(pattern, first) is not None
 
 
 def clean(value: Any) -> str:
@@ -1890,8 +1919,6 @@ class Pipeline:
             if not run or run.get("status") != "running" or run.get("goal_mode") != "scheduled":
                 raise ValueError("Dispatch correlation requires an active scheduled run.")
             start_id = run.get("start_tool_call_id", "")
-            if not isinstance(start_id, str) or not start_id.startswith("exec-") or not THREAD.fullmatch(start_id[5:]):
-                raise ValueError("Run start has no supported tool-call identity; keep runner unknown.")
             thread = os.environ.get("CODEX_THREAD_ID", "")
             if thread != state.get("threads", {}).get("ordinary"):
                 raise ValueError("Current thread does not match the configured ordinary chat.")
@@ -1900,11 +1927,39 @@ class Pipeline:
             if not valid:
                 raise ValueError("App capture is unavailable.")
             try:
-                dispatch = captured_heartbeat(raw, thread, datetime.now().astimezone())
                 capture = json.loads(raw)
+                if not start_id and (not isinstance(capture, dict) or capture.get("schema") != "app-thread-event-v2"):
+                    raise ValueError("Run start has no supported tool-call identity; keep runner unknown.")
+                dispatch = captured_heartbeat(raw, thread, datetime.now().astimezone(), allow_completed=True)
+            except json.JSONDecodeError as exc:
+                if not start_id:
+                    raise ValueError("Run start has no supported tool-call identity; keep runner unknown.") from exc
+                raise ValueError("App capture is malformed; keep runner unknown.") from exc
             except (RecursionError, OverflowError) as exc:
                 raise ValueError("App capture is malformed; keep runner unknown.") from exc
             command = capture.get("command")
+            native = capture.get("schema") == "app-thread-event-v2"
+            if native:
+                # The desktop shell does not always export CODEX_TOOL_CALL_ID.
+                # Recover it only from the same app turn's exact successful start.
+                candidate_id = command.get("id", "") if isinstance(command, dict) else ""
+                requested = run.get("requested_runner")
+                started = datetime.fromisoformat(run["started_at"]).timestamp()
+                end = (capture["completedAt"] if capture["status"] == "completed"
+                       else datetime.now().timestamp())
+                if (not isinstance(candidate_id, str) or not candidate_id.startswith("exec-")
+                        or not THREAD.fullmatch(candidate_id[5:])
+                        or (start_id and start_id != candidate_id)
+                        or requested not in ("noon", "midnight") or dispatch["runner"] != requested
+                        or not isinstance(command.get("command"), str)
+                        or not native_start_command_matches(command["command"], run_id, requested)
+                        or not capture["startedAt"] - 60 <= started <= end + 1
+                        or any(key != run_id and value.get("start_tool_call_id") == candidate_id
+                               for key, value in state["runs"].items())):
+                    raise ValueError("Native capture does not identify this run's start command.")
+                start_id = candidate_id
+            if not isinstance(start_id, str) or not start_id.startswith("exec-") or not THREAD.fullmatch(start_id[5:]):
+                raise ValueError("Run start has no supported tool-call identity; keep runner unknown.")
             if (not isinstance(command, dict) or command.get("type") != "commandExecution"
                     or command.get("id") != start_id or command.get("status") != "completed"
                     or type(command.get("exitCode")) is not int or command["exitCode"] != 0):
@@ -1929,6 +1984,7 @@ class Pipeline:
                 run.setdefault("dispatch_history", []).append({"status": run.get("dispatch_status"), "dispatch": previous})
             dispatch["receipt"] = ref
             dispatch["start_tool_call_id"] = start_id
+            run["start_tool_call_id"] = start_id
             run["dispatch"] = dispatch
             run["dispatch_status"] = "correlated"
             run["runner"] = dispatch["runner"]

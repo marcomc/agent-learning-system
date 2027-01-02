@@ -6,6 +6,13 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.2.3] - 2027-01-02
+
+### Fixed
+
+- Correlate native automation-run events with the exact successful start
+  command when the desktop shell does not export a tool-call ID.
+
 ## [2.2.2] - 2027-01-02
 
 ### Fixed

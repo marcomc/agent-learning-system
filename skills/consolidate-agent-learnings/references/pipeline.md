@@ -19,9 +19,11 @@ elapsed time alone does not authorize takeover.
 
 For scheduled runs, follow the consolidation runner's current-turn capture
 procedure and use `pipeline-dispatch-bind` after `pipeline-begin`. The saved app
-snapshot must contain both the heartbeat and the completed start command whose
-ID matches `start_tool_call_id`; a previous unused snapshot cannot match a new
-start command. Correlation is a historical agent attestation, not authenticated
+snapshot must contain the native `agent.automation_run` heartbeat and the
+completed start command from the same turn. The verifier checks the exact run
+arguments, start time and any persisted tool-call ID, or records the app command
+ID when the shell did not export one. A previous unused snapshot cannot match a
+new run ID. Correlation is a historical agent attestation, not authenticated
 proof. Status does not recheck the saved receipt; compare its current bytes with
 the saved hash before relying on its continuing integrity. If it is missing or
 cannot be correlated, retain runner `unknown` and continue independent notes. A

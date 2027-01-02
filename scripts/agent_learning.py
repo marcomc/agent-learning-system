@@ -30,7 +30,7 @@ from typing import Any
 # Support direct CLI execution and file-based imports used by the test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from learning_pipeline import Pipeline, RULE_PARSER_VERSION, chat_url, check_sealed_file, current_audit_sources, current_refs, fingerprint, read_store_state, release_assessment_skeleton, snapshot
-from learning_integration import concrete_routing_target_path
+from learning_integration import ROUTING_SCHEMES, concrete_routing_target_path
 
 try:
     import fcntl
@@ -477,6 +477,44 @@ def migrate_legacy_routing(
             raise ConfigError(f"Legacy {field} require an explicit replacement instruction target.")
         routing[field] = [value for value in routing[field] if value not in values]
     return removed
+
+
+def project_relative_normalizations(routing: dict[str, Any], project_path: str,
+                                    requested: list[str]) -> dict[str, list[dict[str, str]]]:
+    """Resolve explicitly reviewed historical paths within their recorded project."""
+    project = Path(project_path).expanduser()
+    if not project_path or not project.is_absolute() or not project.is_dir() or project.resolve() == project.resolve().parent:
+        raise ConfigError("Project-relative normalization requires an absolute existing project directory.")
+    project = project.resolve()
+    fields = ("prevention_targets", "detection_targets")
+    changes: dict[str, list[dict[str, str]]] = {}
+    for value in unique_values(requested):
+        if not any(value in routing.get(field, []) for field in fields):
+            raise ConfigError("Project-relative target must be recorded in the source note.")
+        scheme, separator, raw = value.partition(":")
+        if separator and scheme not in ROUTING_SCHEMES:
+            raise ConfigError("Unsupported project-relative target scheme.")
+        raw = raw if separator else value
+        relative = Path(raw)
+        if (not raw or raw.startswith("~") or relative.is_absolute() or ".." in relative.parts
+                or (separator and "/" not in raw and not relative.suffix)):
+            raise ConfigError("Only concrete project-relative file targets can be normalized.")
+        target = (project / relative).resolve()
+        if not target.is_relative_to(project) or not target.is_file():
+            raise ConfigError("Project-relative target must be an existing file inside the recorded project.")
+        canonical = (scheme + ":" if separator else "") + str(target)
+        for field in fields:
+            if value in routing.get(field, []):
+                changes.setdefault(field, []).append({"original": value, "canonical": canonical})
+    return changes
+
+
+def apply_project_relative_normalizations(routing: dict[str, Any], changes: dict) -> dict[str, Any]:
+    result = dict(routing)
+    for field, replacements in changes.items():
+        mapping = {item["original"]: item["canonical"] for item in replacements}
+        result[field] = unique_values([mapping.get(value, value) for value in routing[field]])
+    return result
 
 
 def apply_routing_frontmatter(fm: dict[str, str], metadata: dict[str, Any]) -> None:
@@ -1159,6 +1197,10 @@ def validate_autonomous_review(
         verified_targets.add(path)
     original_fm, _ = read_note(source)
     original_routing = routing_from_args(argparse.Namespace(), original_fm, body, source)
+    requested = getattr(args, "normalize_project_relative_target", None) or []
+    if requested:
+        changes = project_relative_normalizations(original_routing, original_fm.get("project_path", ""), requested)
+        original_routing = apply_project_relative_normalizations(original_routing, changes)
     original_paths = {p for value in original_routing["prevention_targets"] + original_routing["detection_targets"]
                       if (p := concrete_routing_target_path(value)) is not None}
     implementation_paths: set[Path] = set()
@@ -1215,6 +1257,15 @@ def command_finalize_note(args: argparse.Namespace) -> int:
         if active and not args.run_id:
             raise ConfigError("Finalization during an active consolidation requires the active --run-id.")
         routing = routing_from_args(args, fm, body, source)
+        normalized = {}
+        requested = getattr(args, "normalize_project_relative_target", None) or []
+        if requested:
+            if (source.parent.resolve() != (root / "needs-review").resolve() or status != "processed"
+                    or not args.review_evidence or not args.enforce_routing):
+                raise ConfigError("Project-relative normalization requires reviewed finalization from Needs Review.")
+            original = routing_from_args(argparse.Namespace(), fm, body, source)
+            normalized = project_relative_normalizations(original, fm.get("project_path", ""), requested)
+            routing = apply_project_relative_normalizations(routing, normalized)
         legacy_routing = migrate_legacy_routing(args, root, source, fm, routing)
         if args.enforce_routing:
             enforce_routing_contract(routing)
@@ -1243,6 +1294,8 @@ def command_finalize_note(args: argparse.Namespace) -> int:
             fm.update(review_metadata)
         if legacy_routing:
             fm["legacy_routing_removed"] = json.dumps(legacy_routing, sort_keys=True)
+        if normalized:
+            fm["project_relative_normalization"] = json.dumps(normalized, sort_keys=True)
         store_directory(root, dest.parent).mkdir(parents=True, exist_ok=True)
         final = dest if source == dest.resolve() else unique_path(dest)
         result_text = render_frontmatter(fm, body)
@@ -1287,6 +1340,8 @@ def command_finalize_note(args: argparse.Namespace) -> int:
             entry["review_archive_sha256"] = hashlib.sha256(result_text.encode()).hexdigest()
         if legacy_routing:
             entry["legacy_routing_removed"] = legacy_routing
+        if normalized:
+            entry["project_relative_normalization"] = normalized
         journal_dir = store_directory(root, root / "state" / "finalizations")
         journal = journal_dir / f"{hashlib.sha256(note_id.encode()).hexdigest()}.json"
         transaction = {
@@ -3552,6 +3607,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="Replace an exact unresolved historical prevention target during reviewed finalization")
     finalize.add_argument("--drop-legacy-detection-target", action="append",
                           help="Replace an exact unresolved historical detection target during reviewed finalization")
+    finalize.add_argument("--normalize-project-relative-target", action="append",
+                          help="Resolve an exact reviewed historical target within the note's project directory")
     add_routing_arguments(finalize, include_enforce=True)
     finalize.set_defaults(func=command_finalize_note)
 

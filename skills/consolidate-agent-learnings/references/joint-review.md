@@ -51,6 +51,11 @@ For an invalid historical routing target, use the reviewed legacy-target
 replacement options in `finalize-note --help` and the repository README. Supply
 exact recorded values and a verified replacement for each affected target kind;
 preserve the archived removal history. Do not drop valid or logical targets.
+For a concrete relative target, use `--normalize-project-relative-target` with
+the exact recorded value during reviewed finalization. The target must resolve
+to an existing file inside the note's absolute project directory. Keep the
+original and canonical values in the recorded normalization. Logical labels,
+escaped paths and missing files require separate review.
 For a dirty or untracked target, read its current instructions and scoped diff.
 Verify existing coverage or apply a nonconflicting bounded instruction change
 while preserving the surrounding work. Repository cleanliness is not a gate.

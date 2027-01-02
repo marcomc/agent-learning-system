@@ -6,6 +6,14 @@ The project follows semantic versioning.
 
 ## Unreleased
 
+## [2.2.2] - 2027-01-02
+
+### Fixed
+
+- Normalize explicitly reviewed project-relative routing targets against the
+  recorded project directory, retaining the original values and rejecting
+  paths that escape the project.
+
 ## [2.2.1] - 2027-01-02
 
 ### Fixed

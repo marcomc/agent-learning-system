@@ -345,6 +345,65 @@ class JointReviewTests(unittest.TestCase):
         frontmatter, _body = module.read_note(archived)
         self.assertEqual(module.parse_json_list(frontmatter["prevention_targets"]), [relative_target])
 
+    def test_reviewed_project_relative_target_is_bound_to_project_and_preserved(self) -> None:
+        note, sibling = self.note("relative"), self.note("sibling")
+        front, body = module.read_note(note)
+        front["prevention_targets"] = json.dumps(["AGENTS.md", "project-local:bounded-rule"])
+        module.write_note(note, front, body)
+        receipt, _ = self.receipt([note, sibling])
+        args = ("finalize-note", "--file", str(note), "--status", "processed", "--rationale", "Reviewed.",
+                "--review-evidence", str(receipt), "--enforce-routing", "--scope", "project-local",
+                "--routing-rationale", "Verified project owner.", "--normalize-project-relative-target", "AGENTS.md")
+        result = self.run_helper(*args, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archived, _ = module.read_note(Path(result.stdout.strip()))
+        self.assertEqual(json.loads(archived["prevention_targets"]), [str(self.target.resolve()), "project-local:bounded-rule"])
+        changes = {"prevention_targets": [{"original": "AGENTS.md", "canonical": str(self.target.resolve())}]}
+        self.assertEqual(json.loads(archived["project_relative_normalization"]), changes)
+        self.assertEqual(module.load_state(self.root)["processed"]["relative"]["project_relative_normalization"], changes)
+
+    def test_project_relative_normalization_rejects_escape_and_unreviewed_sources(self) -> None:
+        note, sibling = self.note("unsafe"), self.note("sibling")
+        outside = self.directory / "outside.md"
+        outside.write_text("# Outside\n")
+        (self.target.parent / "link.md").symlink_to(outside)
+        front, body = module.read_note(note)
+        front["prevention_targets"] = json.dumps(["link.md", "../outside.md"])
+        module.write_note(note, front, body)
+        receipt, _ = self.receipt([note, sibling])
+        foreign = self.directory / "foreign.md"
+        foreign.write_bytes(note.read_bytes())
+        for source, value, reviewed in ((note, "link.md", True), (note, "../outside.md", True),
+                                         (note, "link.md", False), (foreign, "link.md", True)):
+            args = ["finalize-note", "--file", str(source), "--status", "processed", "--rationale", "Reviewed.",
+                    "--enforce-routing", "--scope", "project-local", "--routing-rationale", "Verify.",
+                    "--normalize-project-relative-target", value]
+            if reviewed:
+                args.extend(("--review-evidence", str(receipt)))
+            before = source.read_bytes()
+            result = self.run_helper(*args, check=False)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(source.read_bytes(), before)
+
+    def test_project_relative_implementation_evidence_uses_recorded_project(self) -> None:
+        note, sibling = self.note("implementation"), self.note("sibling")
+        script = self.target.parent / "scripts" / "check.py"
+        script.parent.mkdir()
+        script.write_text("assert True\n")
+        front, body = module.read_note(note)
+        front["detection_targets"] = json.dumps(["scripts/check.py"])
+        module.write_note(note, front, body)
+        receipt, data = self.receipt([note, sibling])
+        data["decisions"][0]["implementation_evidence"] = [
+            {"path": str(script.resolve()), "sha256": hashlib.sha256(script.read_bytes()).hexdigest()}]
+        receipt.write_text(json.dumps(data))
+        result = self.run_helper("finalize-note", "--file", str(note), "--status", "processed",
+            "--rationale", "Reviewed implementation.", "--review-evidence", str(receipt), "--enforce-routing",
+            "--scope", "skill-detection", "--routing-rationale", "Verified project check.",
+            "--prevention-target", str(self.target), "--normalize-project-relative-target", "scripts/check.py")
+        archived, _ = module.read_note(Path(result.stdout.strip()))
+        self.assertEqual(json.loads(archived["detection_targets"]), [str(script.resolve())])
+
     def test_legacy_routing_migration_keeps_original_values_in_the_archive(self) -> None:
         note, sibling = self.note("a"), self.note("b")
         frontmatter, body = module.read_note(note)
